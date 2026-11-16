@@ -1,0 +1,56 @@
+MUNDI CAM - PARCHE FLUTTER QA - 16/11/2026
+============================================
+OBJETIVO
+- Listado de categorías: 10 primeros productos B2B visibles mientras llega
+  la segunda consulta que completa a 15. Páginas posteriores de 15.
+- Si la segunda consulta falla, mantiene 10 y sigue páginas de 10, sin saltos.
+- Una segunda consulta con precios/orden nuevos sustituye la página completa;
+  nunca mezcla clasificaciones distintas.
+- No se hacen nuevas consultas de filtros por un cambio de orden/atributos
+  que no cambie categoría/marca/búsqueda.
+- Pulsar 'Ver productos' ya no dispara una segunda carga idéntica.
+- El modo R19 'facets_only=1' YA EXISTÍA en ApiService y se activa solo
+  mediante una bandera experimental: NO se ha modificado el PHP R17.
+
+CONTENIDO: SOLO 3 ARCHIVOS FLUTTER + 1 PRUEBA
+No sustituir el plugin WordPress. No subas este ZIP a WordPress.
+No copies a una carpeta lib/lib; los paths empiezan en la raíz del proyecto.
+Haz copia local de los 3 archivos antes de sustituirlos.
+
+IMPORTANTE: PARA EJECUTAR PRUEBAS DE UNIT TESTS
+Desde la carpeta raíz App-Mundicam-2:
+flutter test --dart-define=MUNDICAM_CATEGORY_PROGRESSIVE_10_15=true --dart-define=MUNDICAM_FAST_FACETS_ONLY=true --dart-define=MUNDICAM_QA_NO_DEFAULT_SORT=false test/category_progressive_10_15_test.dart test/category_navigation_cache_test.dart test/category_navigation_reset_test.dart test/catalog_filter_r19_response_test.dart test/catalog_filter_request_r19_test.dart test/cold_category_filters_test.dart test/qa_no_default_sort_test.dart
+
+BANDERAS (QA ÚNICAMENTE)
+MUNDICAM_CATEGORY_PROGRESSIVE_10_15=true : activa 10 -> 15 en categorías.
+MUNDICAM_FAST_FACETS_ONLY=true          : pide filtros rápidos al PHP R19.
+MUNDICAM_QA_NO_DEFAULT_SORT=false        : precio más barato primero.
+Sin las banderas, se conserva el comportamiento anterior.
+ATENCIÓN: 'flutter run -t lib/main_qa.dart' abre solo el panel de
+diagnóstico aislado y NO la pantalla normal de categorías. Las pruebas
+arriba sí verifican directamente el provider real de categorías.
+NO ejecutes main.dart contra producción para probar flags R19 sin
+una conexión segura de la app completa al WordPress QA.
+
+AVISO DE RENDIMIENTO
+La versión 10->15 usa dos peticiones HTTP por categoría, por lo que
+puede aumentar CPU del PHP y NO soluciona el coste de price_asc en
+categorías grandes. En laboratorio, 10 productos tardaron 613-880ms;
+segunda consulta de 15 tardó 676-857ms (36 productos ficticios).
+No prometer primeros 10 inmediatos en producción; requieren la
+primera respuesta de WordPress.
+R19 facets_only está probado en laboratorio, pero la web real sigue
+R17 y NO tiene habilitada la optimización R19.
+
+QUÉ NO SE HA TOCADO
+PHP de WordPress real, WooCommerce, Flycart, YITH, Redsys, checkout,
+precios B2B, sesión Firebase, notificaciones y GitHub main.
+
+PRUEBAS PASADAS
+21 pruebas combinadas con flags QA y análisis estático de archivos
+modificados, sin errores. Prueba HTTP QA 6/6 (2 roles, 3 categorías).
+
+PENDIENTE ANTES DE PUBLICAR
+Medir en Android real, verificar con Flycart y catálogo masivo,
+validar R19 + precios B2B y asegurar que no aumenta la latencia
+por duplicación de peticiones. Mantener flags OFF en producción.
