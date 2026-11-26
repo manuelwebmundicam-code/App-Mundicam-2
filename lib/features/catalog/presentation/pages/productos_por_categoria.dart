@@ -1,6 +1,7 @@
 // ARCHIVO: lib/features/catalog/presentation/pages/productos_por_categoria.dart
 // Sustituye el archivo completo por este contenido.
 
+import 'package:mundicam/core/cache/category_first_page_preloader.dart';
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:cached_network_image/cached_network_image.dart';
@@ -24,7 +25,6 @@ import 'package:mundicam/features/catalog/presentation/providers/category_provid
 import 'package:mundicam/features/catalog/presentation/providers/filter_provider.dart';
 import 'package:mundicam/features/catalog/presentation/providers/products_paginated_provider.dart';
 import 'package:mundicam/features/catalog/presentation/widgets/filtro_selector.dart';
-import 'package:mundicam/features/catalog/presentation/widgets/cross_sell_widgets.dart';
 import 'package:mundicam/shared/theme/app_theme.dart';
 
 final _canViewStockDetailsProvider = FutureProvider<bool>((ref) async {
@@ -43,7 +43,7 @@ final _canViewStockDetailsProvider = FutureProvider<bool>((ref) async {
       return false;
     }
 
-    return ApiService().canCustomerViewStockDetails(wordpressId);
+    return await ApiService().canCustomerViewStockDetails(wordpressId);
   } catch (e) {
     if (kDebugMode) {
       debugPrint('Error resolviendo permiso de stock interno: $e');
@@ -248,6 +248,7 @@ class _ProductosPorCategoriaScreenState
   @override
   void initState() {
     super.initState();
+    CategoryFirstPagePreloader.beginForegroundCatalogView();
     _activeCatalogCategoryId = widget.categoryId;
     _activeCatalogCategoryName = widget.categoryName;
     // No competir con la primera página de productos y filtros B2B:
@@ -375,6 +376,7 @@ class _ProductosPorCategoriaScreenState
 
   @override
   void dispose() {
+    CategoryFirstPagePreloader.endForegroundCatalogView();
     _scrollTimer?.cancel();
     _searchDebounce?.cancel();
     _suggestionsDebounce?.cancel();
@@ -4055,9 +4057,22 @@ class _ProductTileState extends ConsumerState<ProductTile> {
       return '';
     }
 
-    return raw
-        .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
-        .replaceAll(RegExp(r'</p>', caseSensitive: false), '\n')
+    // Solo presentación: WooCommerce sigue guardando el texto original.
+    // Cada elemento HTML (lista/párrafo/salto) se presenta separado por punto.
+    // Algunos textos antiguos llegan ya pegados; se corrigen únicamente
+    // uniones técnicas inequívocas, sin tocar números como 1/1.8 o 802.3at.
+    final separated = raw
+        .replaceAll(
+          RegExp(r'<br\b[^>]*>', caseSensitive: false), '\n')
+        .replaceAll(
+          RegExp(r'</(?:li|p|div|tr|h[1-6])\s*>', caseSensitive: false),
+          '\n',
+        )
+        .replaceAll(
+          RegExp(r'<(?:li|p|div|tr|h[1-6])(?:\s[^>]*)?>',
+              caseSensitive: false),
+          '\n',
+        )
         .replaceAll(RegExp(r'<[^>]*>'), ' ')
         .replaceAll('&nbsp;', ' ')
         .replaceAll('&amp;', '&')
@@ -4068,14 +4083,29 @@ class _ProductTileState extends ConsumerState<ProductTile> {
         .replaceAll('&ndash;', '-')
         .replaceAll('&mdash;', '-')
         .replaceAll(RegExp(r'&[^;]+;'), ' ')
+        // Ejemplos reales: carrilesResolución, 1520Sensor,
+        // mmIR integrado, mLTE/GPS y tráficoPoE.
+        .replaceAllMapped(
+          RegExp(
+            r'([a-záéíóúñ0-9"”″])(?=(?:Resolución|Sensor|Lente|IR integrado|LTE/GPS|PoE)\b)',
+          ),
+          (match) => '${match.group(1)}\n',
+        )
+        // Otro caso real: «512 GB140 dB» son dos características.
+        .replaceAllMapped(
+          RegExp(r'(GB)(?=\d{2,3}\s*dB\b)', caseSensitive: false),
+          (match) => '${match.group(1)}\n',
+        );
+
+    return separated
         .split('\n')
-        .map((line) {
-          return line
-              .replaceAll(RegExp(r'^\s*[•\-*–—·]+\s*'), '')
-              .replaceAll(RegExp(r'\s+'), ' ')
-              .trim();
-        })
+        .map((line) => line
+            .replaceAll(RegExp(r'^\s*[•\-*–—·]+\s*'), '')
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .trim())
         .where((line) => line.isNotEmpty)
+        .map((line) => RegExp(r'[.!?;:]$').hasMatch(line) ? line : '$line.')
+        // Una característica por línea: no volver a pegarlas en un párrafo.
         .join('\n')
         .trim();
   }
@@ -4133,6 +4163,8 @@ class _ProductTileState extends ConsumerState<ProductTile> {
   @override
   Widget build(BuildContext context) {
     final precio = _precioDouble(widget.p);
+    final precioAnteriorPromo = widget.p.verifiedPromotionRegularPrice;
+    final etiquetaPromo = widget.p.verifiedPromotionPercentLabel;
     final canViewStockDetails = ref
         .watch(_canViewStockDetailsProvider)
         .maybeWhen(data: (value) => value, orElse: () => false);
@@ -4222,9 +4254,9 @@ class _ProductTileState extends ConsumerState<ProductTile> {
                             LayoutBuilder(
                               builder: (context, constraints) {
                                 const descriptionStyle = TextStyle(
-                                  fontSize: 10.8,
+                                  fontSize: 11.4,
                                   color: Color(0xFF6B7280),
-                                  height: 1.23,
+                                  height: 1.4,
                                   fontWeight: FontWeight.w500,
                                 );
 
@@ -4292,21 +4324,63 @@ class _ProductTileState extends ConsumerState<ProductTile> {
                               final compactPriceRow =
                                   priceConstraints.maxWidth < 300;
 
-                              final priceWidget = FittedBox(
-                                fit: BoxFit.scaleDown,
-                                alignment: Alignment.centerLeft,
-                                child: Text(
-                                  _formatearPrecioCompleto(precio),
-                                  maxLines: 1,
-                                  softWrap: false,
-                                  style: TextStyle(
-                                    fontSize: precio > 0 ? 22 : 18,
-                                    fontWeight: FontWeight.w900,
-                                    color: AppColors.primary,
-                                    fontFamily: 'Oswald',
-                                    height: 1,
+                              final priceWidget = Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  if (precioAnteriorPromo != null) ...[
+                                    Wrap(
+                                      spacing: 8,
+                                      runSpacing: 3,
+                                      crossAxisAlignment: WrapCrossAlignment.center,
+                                      children: [
+                                        Text(
+                                          _formatearPrecioCompleto(precioAnteriorPromo),
+                                          style: const TextStyle(
+                                            fontSize: 12,
+                                            color: Color(0xFF6B7280),
+                                            decoration: TextDecoration.lineThrough,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                        if (etiquetaPromo != null)
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 7, vertical: 2),
+                                            decoration: BoxDecoration(
+                                              color: const Color(0xFFFDEBEC),
+                                              borderRadius: BorderRadius.circular(7),
+                                            ),
+                                            child: Text(
+                                              etiquetaPromo,
+                                              style: const TextStyle(
+                                                color: AppColors.primary,
+                                                fontWeight: FontWeight.w800,
+                                                fontSize: 11,
+                                              ),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 3),
+                                  ],
+                                  FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    alignment: Alignment.centerLeft,
+                                    child: Text(
+                                      _formatearPrecioCompleto(precio),
+                                      maxLines: 1,
+                                      softWrap: false,
+                                      style: TextStyle(
+                                        fontSize: precio > 0 ? 22 : 18,
+                                        fontWeight: FontWeight.w900,
+                                        color: AppColors.primary,
+                                        fontFamily: 'Oswald',
+                                        height: 1,
+                                      ),
+                                    ),
                                   ),
-                                ),
+                                ],
                               );
 
                               final chips = <Widget>[
@@ -4371,7 +4445,7 @@ class _ProductTileState extends ConsumerState<ProductTile> {
                       height: 44,
                       child: ElevatedButton.icon(
                         onPressed: _puedeComprar
-                            ? () async {
+                            ? () {
                                 final qty = _cantidadSegura;
                                 ref
                                     .read(cartProvider.notifier)
@@ -4386,13 +4460,6 @@ class _ProductTileState extends ConsumerState<ProductTile> {
                                     duration: const Duration(seconds: 1),
                                     behavior: SnackBarBehavior.floating,
                                   ),
-                                );
-
-                                await showMundicamCrossSellSheet(
-                                  context: context,
-                                  ref: ref,
-                                  sourceProduct: widget.p,
-                                  onGoCart: widget.onGoCart,
                                 );
                               }
                             : null,

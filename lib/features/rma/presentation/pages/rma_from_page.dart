@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mundicam/features/catalog/data/models/producto.dart';
 import 'package:intl/intl.dart';
 
 import 'package:mundicam/core/network/api_service.dart';
@@ -18,6 +19,7 @@ class RmaFormPage extends ConsumerStatefulWidget {
   final int variationId;
   final int maxQuantity;
   final String sku;
+  final String imageUrl;
   final List<String> serialNumbers;
   final DateTime? orderDate;
   final VoidCallback? onGoRma;
@@ -31,6 +33,7 @@ class RmaFormPage extends ConsumerStatefulWidget {
     this.variationId = 0,
     this.maxQuantity = 1,
     this.sku = '',
+    this.imageUrl = '',
     this.serialNumbers = const <String>[],
     this.orderDate,
     this.onGoRma,
@@ -44,6 +47,13 @@ class _RmaFormPageState extends ConsumerState<RmaFormPage> {
   final _formKey = GlobalKey<FormState>();
   final _motivoController = TextEditingController();
   final _descripcionController = TextEditingController();
+  // Estos datos se obtienen exclusivamente del producto real de WooCommerce.
+  // No se toman de campos editables por el cliente ni se adivinan marcas.
+  String _productLine = '';
+  String _manufacturer = '';
+  String _productImageUrl = '';
+  bool _loadingProductDetails = false;
+  Future<void>? _productLookupFuture;
   bool _isLoading = false;
   bool _loadingSerialNumbers = false;
   int _quantity = 1;
@@ -85,6 +95,11 @@ class _RmaFormPageState extends ConsumerState<RmaFormPage> {
   @override
   void initState() {
     super.initState();
+
+    _productImageUrl = widget.imageUrl.trim();
+    if (widget.productId > 0) {
+      _productLookupFuture = _loadVerifiedProductDetails();
+    }
 
     _serialNumbers = _cleanSerialNumbers(widget.serialNumbers);
     if (_serialNumbers.length == 1) {
@@ -154,6 +169,85 @@ class _RmaFormPageState extends ConsumerState<RmaFormPage> {
     super.dispose();
   }
 
+  /// Usa el endpoint /products/{id} ya existente, con la sesión de la app.
+  /// El fabricante proviene de la taxonomía real del catálogo que expone
+  /// Product.brandName. Si no existe, nunca se inventa desde el texto del SKU.
+  Future<void> _loadVerifiedProductDetails() async {
+    if (_loadingProductDetails || widget.productId <= 0) return;
+    setState(() => _loadingProductDetails = true);
+    try {
+      final product = await ApiService().getProductoById(widget.productId);
+      if (!mounted) return;
+      if (product == null || product.id != widget.productId) return;
+
+      final brand = (product.brandName ?? '').trim();
+      final line = _lineFromCatalogProduct(product);
+      final image = product.imageUrl.trim();
+      setState(() {
+        _manufacturer = brand;
+        _productLine = line;
+        if (_isUsableImageUrl(image)) _productImageUrl = image;
+      });
+    } catch (_) {
+      // Sin fallback inseguro: la pantalla permite reintentar la consulta.
+    } finally {
+      if (mounted) setState(() => _loadingProductDetails = false);
+    }
+  }
+
+  // Clasifica únicamente cuando el nombre real del producto identifica
+  // inequívocamente el equipo; si no, devuelve la categoría WooCommerce real.
+  // No se crean categorías ni se alteran los datos del catálogo.
+  String _lineFromCatalogProduct(Product product) {
+    final title = product.name.toLowerCase();
+    final camera = RegExp(r'c[aá]maras?', caseSensitive: false).hasMatch(title);
+    if (camera) {
+      if (RegExp(r'(^|[^a-z])ip([^a-z]|$)', caseSensitive: false).hasMatch(title)) {
+        return 'Cámara IP';
+      }
+      if (title.contains('hdcvi')) return 'Cámara HDCVI';
+      if (title.contains('térmica') || title.contains('termica')) return 'Cámara térmica';
+      return 'Cámara';
+    }
+    const verifiedTypes = <String, String>{
+      'grabador': 'Grabador',
+      'videograbador': 'Videograbador',
+      'switch': 'Switch',
+      'router': 'Router',
+      'detector': 'Detector',
+      'sensor': 'Sensor',
+      'sirena': 'Sirena',
+      'monitor': 'Monitor',
+      'teclado': 'Teclado',
+      'lector': 'Lector',
+      'interfono': 'Interfono',
+      'videoportero': 'Videoportero',
+      'disco duro': 'Disco duro',
+      'batería': 'Batería',
+      'bateria': 'Batería',
+      'fuente de alimentación': 'Fuente de alimentación',
+      'fuente de alimentacion': 'Fuente de alimentación',
+    };
+    for (final entry in verifiedTypes.entries) {
+      if (title.contains(entry.key)) return entry.value;
+    }
+    final categories = product.categoryNames
+        .map((value) => value.trim())
+        .where((value) => value.isNotEmpty &&
+            value.toLowerCase() != 'sin categoría' &&
+            value.toLowerCase() != 'uncategorized')
+        .toList();
+    return categories.isEmpty ? '' : categories.last;
+  }
+
+  bool _isUsableImageUrl(String url) {
+    final uri = Uri.tryParse(url.trim());
+    return uri != null &&
+        (uri.scheme == 'https' || uri.scheme == 'http') &&
+        uri.host.isNotEmpty &&
+        uri.host != 'via.placeholder.com';
+  }
+
   Future<String?> _getUserEmail() async {
     final appEmail = await ApiService().currentSessionEmail();
     if (appEmail != null && appEmail.isNotEmpty) return appEmail;
@@ -207,6 +301,21 @@ class _RmaFormPageState extends ConsumerState<RmaFormPage> {
       if (!mounted) return;
     }
 
+    // Esperar la carga iniciada en initState, si todavía sigue en curso.
+    final pendingProductLookup = _productLookupFuture;
+    if (pendingProductLookup != null && _loadingProductDetails) {
+      await pendingProductLookup;
+      if (!mounted) return;
+    }
+    if (_productLine.isEmpty || _manufacturer.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('No se pudo verificar fabricante o línea de producto. Pulsa Reintentar para recuperar los datos del catálogo.'),
+          backgroundColor: AppColors.primary,
+        ),
+      );
+      return;
+    }
     if (!_formKey.currentState!.validate()) return;
     final motivo = _selectedMotivo == 'Otro'
         ? _motivoController.text.trim()
@@ -245,6 +354,9 @@ class _RmaFormPageState extends ConsumerState<RmaFormPage> {
         variationId: widget.variationId,
         quantity: _quantity,
         serialNumber: _selectedSerialNumber?.trim() ?? '',
+        productLine: _productLine,
+        manufacturer: _manufacturer,
+        faultDescription: _descripcionController.text.trim(),
         motivo: motivo,
         descripcion: _selectedSerialNumber == null
             ? _descripcionController.text.trim()
@@ -355,7 +467,7 @@ class _RmaFormPageState extends ConsumerState<RmaFormPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFFF8F9FB),
+      backgroundColor: const Color(0xFFF5F6F9),
       appBar: ProfessionalPageAppBar(
         title: 'SOLICITAR RMA',
         subtitle: '',
@@ -365,104 +477,380 @@ class _RmaFormPageState extends ConsumerState<RmaFormPage> {
       body: Form(
         key: _formKey,
         child: SingleChildScrollView(
-          padding: const EdgeInsets.all(20),
+          padding: const EdgeInsets.fromLTRB(16, 20, 16, 32),
           physics: const ClampingScrollPhysics(),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              _formIntro(),
+              const SizedBox(height: 14),
               _productCard(),
-              const SizedBox(height: 22),
+              const SizedBox(height: 14),
               _quantityCard(),
-              const SizedBox(height: 24),
-              const Text(
-                'MOTIVO DE LA DEVOLUCIÓN',
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: Colors.grey, letterSpacing: 0.8),
+              const SizedBox(height: 18),
+              _formSectionHeader(
+                Icons.fact_check_outlined,
+                'DATOS DEL PRODUCTO',
+                'Recuperados automáticamente de MundiCam',
               ),
-              const SizedBox(height: 12),
-              Container(
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: Colors.grey.shade200),
-                ),
+              const SizedBox(height: 10),
+              _sectionCard(
                 child: Column(
-                  children: _motivos.map((motivo) {
-                    final selected = _selectedMotivo == motivo;
-                    return InkWell(
-                      onTap: () => setState(() => _selectedMotivo = motivo),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                        decoration: BoxDecoration(
-                          color: selected ? AppColors.primary.withOpacity(0.05) : Colors.transparent,
-                          border: Border(bottom: BorderSide(color: Colors.grey.shade100)),
+                  children: [
+                    _automaticDataTile(
+                      icon: Icons.category_outlined,
+                      label: 'Línea de producto',
+                      value: _productLine,
+                      busy: _loadingProductDetails,
+                    ),
+                    const Divider(height: 20, color: Color(0xFFEEF0F3)),
+                    _automaticDataTile(
+                      icon: Icons.business_outlined,
+                      label: 'Fabricante',
+                      value: _manufacturer,
+                      busy: _loadingProductDetails,
+                    ),
+                    if (!_loadingProductDetails &&
+                        (_productLine.isEmpty || _manufacturer.isEmpty)) ...[
+                      const SizedBox(height: 12),
+                      OutlinedButton.icon(
+                        onPressed: _isLoading ? null : () {
+                          _productLookupFuture = _loadVerifiedProductDetails();
+                        },
+                        icon: const Icon(Icons.refresh_rounded, size: 18),
+                        label: const Text('REINTENTAR AUTOCOMPLETADO'),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: AppColors.primary,
+                          side: const BorderSide(color: AppColors.primary),
                         ),
-                        child: Row(
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 20),
+              _formSectionHeader(
+                Icons.assignment_outlined,
+                'MOTIVO DE LA DEVOLUCIÓN',
+                'Selecciona la opción que mejor describe tu solicitud',
+              ),
+              const SizedBox(height: 10),
+              _sectionCard(
+                padding: EdgeInsets.zero,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(16),
+                  child: Column(
+                    children: [
+                      ...List.generate(_motivos.length, (index) {
+                        final motivo = _motivos[index];
+                        final selected = _selectedMotivo == motivo;
+                        return Column(
                           children: [
-                            Icon(
-                              selected ? Icons.radio_button_checked : Icons.radio_button_off,
-                              size: 20,
-                              color: selected ? AppColors.primary : Colors.grey,
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Text(
-                                motivo,
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                                  color: selected ? AppColors.primary : Colors.black87,
+                            if (index > 0)
+                              const Divider(height: 1, color: Color(0xFFEEF0F3)),
+                            Material(
+                              color: selected
+                                  ? const Color(0xFFFFF3F3)
+                                  : Colors.white,
+                              child: InkWell(
+                                onTap: () => setState(() => _selectedMotivo = motivo),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14, vertical: 13,
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Icon(
+                                        selected
+                                            ? Icons.radio_button_checked_rounded
+                                            : Icons.radio_button_off_rounded,
+                                        size: 22,
+                                        color: selected
+                                            ? AppColors.primary
+                                            : const Color(0xFF98A2B3),
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Text(
+                                          motivo,
+                                          style: TextStyle(
+                                            fontSize: 14.5,
+                                            fontFamily: 'Roboto',
+                                            fontWeight: selected
+                                                ? FontWeight.w700
+                                                : FontWeight.w500,
+                                            color: selected
+                                                ? const Color(0xFF8F0C0C)
+                                                : const Color(0xFF344054),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               ),
                             ),
                           ],
-                        ),
-                      ),
-                    );
-                  }).toList(),
+                        );
+                      }),
+                    ],
+                  ),
                 ),
               ),
               if (_selectedMotivo == 'Otro') ...[
-                const SizedBox(height: 16),
+                const SizedBox(height: 12),
                 TextFormField(
                   controller: _motivoController,
+                  textCapitalization: TextCapitalization.sentences,
                   decoration: _inputDecoration('Especifica el motivo'),
-                  validator: (value) => (value ?? '').trim().isEmpty ? 'Campo requerido' : null,
+                  validator: (value) =>
+                      (value ?? '').trim().isEmpty ? 'Campo requerido' : null,
                 ),
               ],
-              const SizedBox(height: 24),
-              const Text(
-                'DESCRIPCIÓN DEL PROBLEMA',
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: Colors.grey, letterSpacing: 0.8),
+              const SizedBox(height: 20),
+              _formSectionHeader(
+                Icons.description_outlined,
+                'DESCRIPCIÓN DE LA AVERÍA',
+                'Explica qué ocurre y cuándo aparece el problema',
               ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: _descripcionController,
-                maxLines: 5,
-                decoration: _inputDecoration('Describe el problema que tienes con el producto...'),
-                validator: (value) => (value ?? '').trim().isEmpty ? 'Campo requerido' : null,
+              const SizedBox(height: 10),
+              _sectionCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TextFormField(
+                      controller: _descripcionController,
+                      minLines: 5,
+                      maxLines: 8,
+                      textCapitalization: TextCapitalization.sentences,
+                      scrollPadding: const EdgeInsets.only(bottom: 130),
+                      style: const TextStyle(
+                        fontSize: 15,
+                        height: 1.5,
+                        fontFamily: 'Roboto',
+                        color: Color(0xFF101828),
+                      ),
+                      decoration: _inputDecoration(
+                        'Ej.: La cámara se reinicia al conectar el PoE…',
+                      ).copyWith(
+                        hintMaxLines: 3,
+                        hintStyle: const TextStyle(
+                          color: Color(0xFF98A2B3),
+                          fontSize: 14,
+                          fontFamily: 'Roboto',
+                          height: 1.5,
+                        ),
+                      ),
+                      validator: (value) =>
+                          (value ?? '').trim().isEmpty
+                              ? 'Describe la avería para continuar'
+                              : null,
+                    ),
+                    const SizedBox(height: 9),
+                    const Row(
+                      children: [
+                        Icon(Icons.lock_outline_rounded,
+                            size: 14, color: Color(0xFF667085)),
+                        SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'La descripción se enviará junto a tu solicitud RMA.',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: Color(0xFF667085),
+                              fontFamily: 'Roboto',
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
-              const SizedBox(height: 32),
+              const SizedBox(height: 22),
               SizedBox(
                 width: double.infinity,
-                height: 52,
-                child: ElevatedButton(
-                  onPressed: _isLoading ? null : _enviarRma,
+                height: 54,
+                child: ElevatedButton.icon(
+                  onPressed: (_isLoading || _loadingProductDetails)
+                      ? null : _enviarRma,
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AppColors.primary,
                     foregroundColor: Colors.white,
                     elevation: 0,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(15),
+                    ),
                   ),
-                  child: _isLoading
-                      ? const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                      : const Text('ENVIAR SOLICITUD', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+                  icon: _isLoading
+                      ? const SizedBox(
+                          width: 20, height: 20,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2, color: Colors.white,
+                          ),
+                        )
+                      : const Icon(Icons.send_rounded, size: 18),
+                  label: Text(
+                    _isLoading ? 'ENVIANDO…' : 'ENVIAR SOLICITUD',
+                    style: const TextStyle(
+                      fontSize: 15, fontWeight: FontWeight.w800,
+                    ),
+                  ),
                 ),
               ),
-              const SizedBox(height: 40),
+              const SizedBox(height: 22),
             ],
           ),
         ),
       ),
+    );
+  }
+
+  Widget _formIntro() {
+    return Row(
+      children: [
+        Container(
+          width: 36,
+          height: 36,
+          decoration: BoxDecoration(
+            color: AppColors.primary.withOpacity(0.09),
+            borderRadius: BorderRadius.circular(11),
+          ),
+          child: const Icon(Icons.assignment_return_rounded,
+              size: 20, color: AppColors.primary),
+        ),
+        const SizedBox(width: 10),
+        const Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Devolución o incidencia',
+                  style: TextStyle(
+                    fontSize: 17, fontWeight: FontWeight.w800,
+                    color: Color(0xFF101828),
+                  )),
+              SizedBox(height: 2),
+              Text('Los datos del pedido se rellenan por ti.',
+                  style: TextStyle(
+                    fontSize: 12.5, fontFamily: 'Roboto',
+                    color: Color(0xFF667085),
+                  )),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _formSectionHeader(IconData icon, String title, String subtitle) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(icon, color: AppColors.primary, size: 19),
+        const SizedBox(width: 9),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(title,
+                  style: const TextStyle(
+                    fontSize: 13, fontWeight: FontWeight.w900,
+                    letterSpacing: 0.25, color: Color(0xFF344054),
+                  )),
+              const SizedBox(height: 3),
+              Text(subtitle,
+                  style: const TextStyle(
+                    fontSize: 12.5, fontFamily: 'Roboto',
+                    color: Color(0xFF667085),
+                  )),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _sectionCard({required Widget child, EdgeInsetsGeometry? padding}) {
+    return Container(
+      width: double.infinity,
+      padding: padding ?? const EdgeInsets.all(15),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(17),
+        border: Border.all(color: const Color(0xFFE3E7ED)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.025),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: child,
+    );
+  }
+
+  Widget _automaticDataTile({
+    required IconData icon,
+    required String label,
+    required String value,
+    required bool busy,
+  }) {
+    final hasValue = value.trim().isNotEmpty;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Container(
+          width: 38,
+          height: 38,
+          decoration: BoxDecoration(
+            color: hasValue
+                ? const Color(0xFFF0F7F2)
+                : const Color(0xFFFFF7E8),
+            borderRadius: BorderRadius.circular(11),
+          ),
+          child: Icon(icon,
+              size: 19,
+              color: hasValue
+                  ? const Color(0xFF21824C)
+                  : const Color(0xFFB77811)),
+        ),
+        const SizedBox(width: 11),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(label,
+                  style: const TextStyle(
+                    fontSize: 11.5, fontFamily: 'Roboto',
+                    color: Color(0xFF667085),
+                  )),
+              const SizedBox(height: 3),
+              Text(
+                hasValue
+                    ? value
+                    : (busy ? 'Consultando catálogo…' : 'No disponible; reintenta'),
+                style: TextStyle(
+                  fontSize: 14, fontFamily: 'Roboto',
+                  fontWeight: FontWeight.w700,
+                  color: hasValue
+                      ? const Color(0xFF101828)
+                      : const Color(0xFFB77811),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 8),
+        if (hasValue)
+          const Icon(Icons.check_circle_rounded,
+              color: Color(0xFF21824C), size: 18)
+        else if (busy)
+          const SizedBox(
+            width: 15, height: 15,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
+      ],
     );
   }
 
@@ -486,16 +874,34 @@ class _RmaFormPageState extends ConsumerState<RmaFormPage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Container(
-                padding: const EdgeInsets.all(10),
+                width: 92,
+                height: 92,
+                padding: const EdgeInsets.all(7),
                 decoration: BoxDecoration(
-                  color: AppColors.primary.withOpacity(0.08),
-                  borderRadius: BorderRadius.circular(10),
+                  color: const Color(0xFFFAFBFC),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: const Color(0xFFE8EBF0)),
                 ),
-                child: const Icon(
-                  Icons.inventory_2_outlined,
-                  color: AppColors.primary,
-                  size: 22,
-                ),
+                child: _isUsableImageUrl(_productImageUrl)
+                    ? Image.network(
+                        _productImageUrl,
+                        fit: BoxFit.contain,
+                        errorBuilder: (_, __, ___) => const Icon(
+                          Icons.image_not_supported_outlined,
+                          color: Color(0xFF98A2B3), size: 32,
+                        ),
+                        loadingBuilder: (context, child, progress) {
+                          if (progress == null) return child;
+                          return const Center(
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          );
+                        },
+                      )
+                    : const Icon(
+                        Icons.inventory_2_outlined,
+                        color: AppColors.primary,
+                        size: 32,
+                      ),
               ),
               const SizedBox(width: 14),
               Expanded(
@@ -514,7 +920,9 @@ class _RmaFormPageState extends ConsumerState<RmaFormPage> {
                     Text(
                       widget.productName,
                       style: const TextStyle(
-                        fontSize: 15,
+                        fontSize: 14,
+                        height: 1.35,
+                        fontFamily: 'Roboto',
                         fontWeight: FontWeight.w700,
                         color: Color(0xFF1A1A1A),
                       ),
@@ -809,7 +1217,8 @@ class _RmaFormPageState extends ConsumerState<RmaFormPage> {
       hintText: text,
       labelText: _selectedMotivo == 'Otro' && text.startsWith('Especifica') ? text : null,
       filled: true,
-      fillColor: Colors.white,
+      fillColor: const Color(0xFFFBFCFE),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 15),
       border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: Colors.grey.shade300)),
       enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: Colors.grey.shade300)),
       focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.primary)),

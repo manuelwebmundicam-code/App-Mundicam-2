@@ -521,6 +521,7 @@ class NotificationService {
       _orderController.stream;
 
   Future<void> initialize() {
+    if (kDebugMode) return Future<void>.value(); // Sin FCM en VPS Debug.
     if (_initialized) {
       return syncCurrentTokenWithBackend();
     }
@@ -1090,6 +1091,7 @@ class NotificationService {
   }
 
   Future<void> syncCurrentTokenWithBackend() async {
+    if (kDebugMode) return; // No registrar dispositivos en producción.
     if (_tokenSyncInProgress) {
       if (Platform.isIOS) {
         _scheduleIosTokenRetry();
@@ -1243,6 +1245,7 @@ class NotificationService {
   }
 
   Future<void> clearDeviceRegistration() async {
+    if (kDebugMode) return; // No borrar token del dispositivo comercial.
     _cancelIosTokenRetry();
     _tokenSyncInProgress = false;
 

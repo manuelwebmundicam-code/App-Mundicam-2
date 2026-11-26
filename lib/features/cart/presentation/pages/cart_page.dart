@@ -6,10 +6,34 @@ import 'package:mundicam/shared/widgets/professional_page_app_bar.dart';
 import 'package:mundicam/core/analytics/mundicam_analytics_service.dart';
 import 'package:mundicam/shared/theme/app_theme.dart';
 import 'package:mundicam/features/cart/presentation/providers/cart_provider.dart';
+import 'package:mundicam/core/network/api_service.dart';
 import 'package:mundicam/features/catalog/presentation/widgets/cross_sell_widgets.dart';
 import 'package:mundicam/features/checkout/presentation/pages/checkout_page.dart';
 import 'package:mundicam/features/quotes/data/models/local_quote_model.dart';
 import 'package:mundicam/features/quotes/presentation/providers/local_quote_provider.dart';
+
+// QA: Totales fiscales de la cesta desde el MISMO endpoint usado al tramitar.
+// Solo consulta: nunca crea pedidos ni cambia precios, descuentos o promociones.
+final _cartOfficialPreviewProvider =
+    FutureProvider.autoDispose.family<OrderPreviewResult?, String>(
+  (ref, cartSignature) async {
+    final cartItems = ref.watch(cartProvider);
+    final purchasedItems = cartItems.where((item) => !item.isFreeGift).toList();
+    if (purchasedItems.isEmpty) return null;
+
+    return ApiService().previewOrder(
+      lineItems: purchasedItems
+          .map((item) => <String, dynamic>{
+                'product_id': item.product.id,
+                'quantity': item.quantity,
+              })
+          .toList(),
+      // La cesta aun no ha elegido envio. El checkout recalcula con destino
+      // y metodo reales. La cesta muestra solo productos + impuestos.
+      shippingAddress: const <String, dynamic>{},
+    );
+  },
+);
 
 class CartPage extends ConsumerWidget {
   final VoidCallback? onGoHome;
@@ -111,7 +135,7 @@ class CartPage extends ConsumerWidget {
           nombre: nombre,
         );
 
-        for (final item in cartItems) {
+        for (final item in cartItems.where((line) => !line.isFreeGift)) {
           final price = double.tryParse(
                 item.product.price.replaceAll(',', '.'),
               ) ??
@@ -259,16 +283,17 @@ class CartPage extends ConsumerWidget {
                 if (index == cartItems.length) {
                   return CartCrossSellSection(
                     key: const ValueKey('mundicam-cart-cross-sells'),
-                    cartItems: cartItems,
+                    cartItems: cartItems.where((item) => !item.isFreeGift).toList(),
                     disabled: ref.read(cartProvider.notifier).hasQuoteSource,
                   );
                 }
 
                 final item = cartItems[index];
-                final price = double.tryParse(
-                  item.product.price.replaceAll(',', '.'),
-                ) ??
-                    0;
+                final price = item.isFreeGift
+                    ? 0.0
+                    : (double.tryParse(
+                          item.product.price.replaceAll(',', '.'),
+                        ) ?? 0.0);
                 return _buildProductItem(ref, item, price);
               },
             ),
@@ -351,7 +376,7 @@ class CartPage extends ConsumerWidget {
                           ),
                         ),
                         const SizedBox(width: 10),
-                        InkWell(
+                        if (!item.isFreeGift) InkWell(
                           borderRadius: BorderRadius.circular(12),
                           onTap: () {
                             ref
@@ -383,7 +408,9 @@ class CartPage extends ConsumerWidget {
                       fit: BoxFit.scaleDown,
                       alignment: Alignment.centerLeft,
                       child: Text(
-                        '${price.toStringAsFixed(2)} €/ud.',
+                        item.isFreeGift
+                            ? 'REGALO PROMOCIONAL · 0,00 €/ud.'
+                            : '${price.toStringAsFixed(2)} €/ud.',
                         maxLines: 1,
                         softWrap: false,
                         style: TextStyle(
@@ -417,7 +444,16 @@ class CartPage extends ConsumerWidget {
                             ),
                           ),
                         ),
-                        Row(
+                        if (item.isFreeGift)
+                          Text(
+                            'Regalo x${item.quantity}',
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFF246444),
+                            ),
+                          )
+                        else Row(
                           children: [
                             _qtyBtn(
                               icon: Icons.remove,
@@ -505,6 +541,7 @@ class CartPage extends ConsumerWidget {
     final subtotal = cartItems.fold<double>(
       0,
           (sum, item) {
+        if (item.isFreeGift) return sum;
         final price = double.tryParse(
           item.product.price.replaceAll(',', '.'),
         ) ??
@@ -513,8 +550,31 @@ class CartPage extends ConsumerWidget {
       },
     );
 
-    final iva = subtotal * 0.21;
-    final total = subtotal + iva;
+    // Presupuestos: mantener su flujo y precios aprobados sin consultas extra.
+    // Cesta normal: usar el calculo oficial de Woo/API en lugar de IVA plano.
+    final isQuoteCart = ref.read(cartProvider.notifier).hasQuoteSource;
+    final purchasedItems = cartItems.where((item) => !item.isFreeGift).toList();
+    final officialPreview = !isQuoteCart && purchasedItems.isNotEmpty
+        ? ref.watch(
+            _cartOfficialPreviewProvider(cartItemsSignature(purchasedItems)),
+          ).valueOrNull
+        : null;
+    // En caso de fallo de red, la cifra local es una ESTIMACION; al abrir
+    // checkout siempre se vuelve a verificar el importe en el servidor.
+    final usingOfficialTotal =
+        officialPreview != null && officialPreview.total > 0;
+    final officialTotal = usingOfficialTotal
+        ? (officialPreview.expectedTotal > 0
+            ? officialPreview.expectedTotal
+            : officialPreview.total)
+        : 0.0;
+    final officialSubtotal = usingOfficialTotal
+        ? officialPreview.subtotal
+        : subtotal;
+    final iva = usingOfficialTotal
+        ? officialPreview.taxTotal
+        : subtotal * 0.21;
+    final total = usingOfficialTotal ? officialTotal : (subtotal + iva);
 
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 18),
@@ -536,11 +596,11 @@ class CartPage extends ConsumerWidget {
           children: [
             _summaryRow(
               'Base imponible',
-              '${subtotal.toStringAsFixed(2)} €',
+              '${officialSubtotal.toStringAsFixed(2)} €',
             ),
             const SizedBox(height: 10),
             _summaryRow(
-              'IVA (21%) incluido',
+              usingOfficialTotal ? 'IVA' : 'IVA estimado (21%)',
               '${iva.toStringAsFixed(2)} €',
             ),
             Container(
@@ -550,9 +610,9 @@ class CartPage extends ConsumerWidget {
             ),
             Row(
               children: [
-                const Expanded(
+                Expanded(
                   child: Text(
-                    'TOTAL',
+                    usingOfficialTotal ? 'TOTAL' : 'TOTAL ESTIMADO',
                     style: TextStyle(
                       fontFamily: 'Oswald',
                       fontSize: 18,
@@ -577,7 +637,7 @@ class CartPage extends ConsumerWidget {
               width: double.infinity,
               height: 52,
               child: ElevatedButton.icon(
-                onPressed: cartItems.isEmpty
+                onPressed: !cartItems.any((item) => !item.isFreeGift)
                     ? null
                     : () {
                   Navigator.of(context).push(
@@ -611,7 +671,7 @@ class CartPage extends ConsumerWidget {
               width: double.infinity,
               height: 48,
               child: OutlinedButton.icon(
-                onPressed: cartItems.isEmpty
+                onPressed: !cartItems.any((item) => !item.isFreeGift)
                     ? null
                     : () => _cancelarPedidoYVolverAPresupuesto(
                           context,

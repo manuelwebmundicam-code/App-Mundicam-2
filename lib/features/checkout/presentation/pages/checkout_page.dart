@@ -332,6 +332,7 @@ class _CheckoutPageState extends ConsumerState<CheckoutPage> {
   List<Map<String, dynamic>> _currentLineItems() {
     final cartItems = ref.read(cartProvider);
     return cartItems
+        .where((item) => !item.isFreeGift)
         .map((item) => {
               'product_id': item.product.id,
               'quantity': item.quantity,
@@ -1111,7 +1112,8 @@ class _CheckoutPageState extends ConsumerState<CheckoutPage> {
   // ──────────────────────────────────────────────
 
   Future<bool> _validarStockActualAntesDeComprar() async {
-    final cartItems = ref.read(cartProvider);
+    final cartItems = ref.read(cartProvider)
+        .where((item) => !item.isFreeGift).toList();
     if (cartItems.isEmpty) {
       _mostrarError('El carrito está vacío.');
       return false;
@@ -1201,7 +1203,8 @@ class _CheckoutPageState extends ConsumerState<CheckoutPage> {
       return;
     }
 
-    final cartItems = ref.read(cartProvider);
+    final cartItems = ref.read(cartProvider)
+        .where((item) => !item.isFreeGift).toList();
     final notifier = cartNotifier;
     final preview = await _ensurePreviewBeforeSubmit();
     if (!mounted) return;
@@ -2457,9 +2460,24 @@ class _CheckoutPageState extends ConsumerState<CheckoutPage> {
     );
   }
 
+  /// El checkout solo muestra regalos que el servidor ha verificado
+  /// expresamente en /order/preview; nunca infiere gratuidad desde el SKU.
+  List<Map<String, dynamic>> _verifiedPreviewGifts(OrderPreviewResult? preview) {
+    final lines = preview?.rawData['line_items'];
+    if (lines is! List) return <Map<String, dynamic>>[];
+    return lines.whereType<Map>().map((line) =>
+        Map<String, dynamic>.from(line)).where((line) {
+      final total = double.tryParse(line['line_total']?.toString() ?? '');
+      return line['is_free_gift'] == true &&
+          line['price_source'] == 'flycart_pro_verified_free_gift' &&
+          total != null && total.abs() < 0.005;
+    }).toList();
+  }
+
   Widget _buildSummary() {
     final notifier = ref.watch(cartProvider.notifier);
     final preview = _orderPreview;
+    final verifiedGifts = _verifiedPreviewGifts(preview);
     final subtotal = preview?.subtotal ?? notifier.subtotal;
     final discount = preview?.discount ?? 0.0;
     final couponCode = preview?.couponCode.trim().isNotEmpty == true
@@ -2501,6 +2519,28 @@ class _CheckoutPageState extends ConsumerState<CheckoutPage> {
                   ),
                 ),
                 Text('-${_formatMoney(discount)}'),
+              ],
+            ),
+          ],
+          for (final gift in verifiedGifts) ...[
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Regalo promocional: ${gift['name'] ?? ''}',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: Color(0xFF246444),
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                const Text('0,00 €',
+                    style: TextStyle(
+                      color: Color(0xFF246444),
+                      fontWeight: FontWeight.bold,
+                    )),
               ],
             ),
           ],

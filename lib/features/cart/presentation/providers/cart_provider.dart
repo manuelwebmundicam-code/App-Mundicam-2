@@ -13,9 +13,14 @@ class CartItem {
   final Product product;
   final int quantity;
 
+  /// Marcador SOLO de una linea gratuita verificada en GET /cart.
+  /// Nunca se persiste ni se envia como entrada del cliente al PHP.
+  final bool isFreeGift;
+
   const CartItem({
     required this.product,
     this.quantity = 1,
+    this.isFreeGift = false,
   });
 
   Map<String, dynamic> toJson() => {
@@ -62,6 +67,7 @@ class CartCouponState {
 
 String cartItemsSignature(Iterable<CartItem> items) {
   final rows = items
+      .where((item) => !item.isFreeGift)
       .map((item) => '${item.product.id}:${item.quantity}')
       .toList()
     ..sort();
@@ -83,6 +89,7 @@ class CartNotifier extends StateNotifier<List<CartItem>> {
 
   bool _remoteSyncInProgress = false;
   bool _localStateLoaded = false;
+  int _localCartRevision = 0;
 
   CartNotifier() : super([]) {
     unawaited(_initializeCart());
@@ -100,7 +107,8 @@ class CartNotifier extends StateNotifier<List<CartItem>> {
     final prefs = await SharedPreferences.getInstance();
 
     final validItems = state.where((item) {
-      return item.product.id > 0 &&
+      return !item.isFreeGift &&
+          item.product.id > 0 &&
           item.quantity > 0 &&
           item.product.canAddToCart;
     }).toList();
@@ -164,6 +172,7 @@ class CartNotifier extends StateNotifier<List<CartItem>> {
     }
 
     _remoteSyncInProgress = true;
+    final revisionAtStart = _localCartRevision;
     try {
       final rawItems = await ApiService().getRemoteCartItems();
       if (rawItems == null) return false;
@@ -176,16 +185,30 @@ class CartNotifier extends StateNotifier<List<CartItem>> {
         final quantity = _parseRemoteInt(raw['quantity'], fallback: 1);
         if (productId <= 0 || quantity <= 0) continue;
 
+        final isFreeGift = raw['is_free_gift'] == true;
+        // El servidor es la unica autoridad del regalo. No aceptamos un
+        // producto ordinario sin precio como si fuera una promocion.
+        if (isFreeGift && !_isValidRemoteGift(raw, productId)) continue;
         final productJson = <String, dynamic>{
           ...raw,
           'id': productId,
+          if (isFreeGift) 'price': '0.00',
         };
         final product = Product.fromJson(productJson);
-        if (product.id <= 0 || !product.canAddToCart) continue;
+        if (product.id <= 0 || (!isFreeGift && !product.canAddToCart)) {
+          continue;
+        }
 
-        remoteItems.add(CartItem(product: product, quantity: quantity));
+        remoteItems.add(CartItem(
+          product: product,
+          quantity: quantity,
+          isFreeGift: isFreeGift,
+        ));
       }
 
+      // Una respuesta HTTP antigua no debe deshacer cambios locales hechos
+      // mientras se cargaba el carrito (incluida una promocion caducada).
+      if (revisionAtStart != _localCartRevision) return false;
       state = remoteItems;
       await _saveCart();
 
@@ -196,6 +219,23 @@ class CartNotifier extends StateNotifier<List<CartItem>> {
     } finally {
       _remoteSyncInProgress = false;
     }
+  }
+
+  /// Contrato real de GET /cart del PHP 1.9.68 (Flycart).
+  /// Esta marca solo autoriza visualizacion; el PHP vuelve a decidir el
+  /// regalo desde los productos pagados en /order/preview y /order/create.
+  static bool _isValidRemoteGift(Map<String, dynamic> raw, int productId) {
+    if (raw['key']?.toString() != 'flycart-gift-$productId' ||
+        _parseRemoteInt(raw['flycart_rule_id']) <= 0 ||
+        raw['can_add_to_cart'] != false ||
+        raw['is_purchasable'] != false) {
+      return false;
+    }
+    for (final field in ['price', 'unit_price', 'line_total']) {
+      final amount = double.tryParse(raw[field]?.toString() ?? '');
+      if (amount == null || amount.abs() >= 0.005) return false;
+    }
+    return true;
   }
 
   static int _parseRemoteInt(dynamic value, {int fallback = 0}) {
@@ -220,6 +260,7 @@ class CartNotifier extends StateNotifier<List<CartItem>> {
   }) async {
     final cleanItems = items
         .where((item) =>
+            !item.isFreeGift &&
             item.product.id > 0 &&
             item.quantity > 0 &&
             item.product.canAddToCart)
@@ -278,8 +319,11 @@ class CartNotifier extends StateNotifier<List<CartItem>> {
       return;
     }
 
+    ++_localCartRevision;
+    // La concesion temporal debe validarse de nuevo tras cambiar la compra.
+    state = state.where((item) => !item.isFreeGift).toList();
     final index = state.indexWhere(
-          (item) => item.product.id == product.id,
+          (item) => !item.isFreeGift && item.product.id == product.id,
     );
 
     if (index != -1) {
@@ -289,7 +333,7 @@ class CartNotifier extends StateNotifier<List<CartItem>> {
 
       state = [
         for (final item in state)
-          if (item.product.id == product.id)
+          if (!item.isFreeGift && item.product.id == product.id)
             CartItem(
               product: item.product,
               quantity: item.quantity + safeQty,
@@ -329,6 +373,7 @@ class CartNotifier extends StateNotifier<List<CartItem>> {
       ApiService()
           .addProductToRemoteCart(productId: product.id, quantity: safeQty)
           .then((ok) {
+        if (ok) unawaited(syncFromRemoteCart());
         if (kDebugMode) {
           debugPrint(ok
               ? '✅ Carrito remoto App API sincronizado'
@@ -341,19 +386,24 @@ class CartNotifier extends StateNotifier<List<CartItem>> {
   void removeProduct(int productId) {
     CartItem? removedItem;
     for (final item in state) {
-      if (item.product.id == productId) {
+      if (!item.isFreeGift && item.product.id == productId) {
         removedItem = item;
         break;
       }
     }
 
-    state = state.where((item) => item.product.id != productId).toList();
+    if (removedItem == null) return; // No retirar regalos ni compras ajenas.
+    ++_localCartRevision;
+    state = state.where((item) =>
+        !item.isFreeGift && item.product.id != productId).toList();
     _saveCart();
 
     if (removedItem != null) {
       if (!hasQuoteSource) {
         unawaited(
-          ApiService().removeRemoteCartProduct(productId: productId),
+          ApiService().removeRemoteCartProduct(productId: productId).then((ok) {
+            if (ok) unawaited(syncFromRemoteCart());
+          }),
         );
       }
 
@@ -376,19 +426,21 @@ class CartNotifier extends StateNotifier<List<CartItem>> {
   void updateQuantity(int productId, int newQty) {
     CartItem? previousItem;
     for (final item in state) {
-      if (item.product.id == productId) {
+      if (!item.isFreeGift && item.product.id == productId) {
         previousItem = item;
         break;
       }
     }
 
+    if (previousItem == null) return;
     if (newQty <= 0) {
       removeProduct(productId);
       return;
     }
 
+    ++_localCartRevision;
     state = [
-      for (final item in state)
+      for (final item in state.where((entry) => !entry.isFreeGift))
         if (item.product.id == productId)
           item.product.canAddToCart
               ? CartItem(
@@ -407,7 +459,9 @@ class CartNotifier extends StateNotifier<List<CartItem>> {
         ApiService().updateRemoteCartProduct(
           productId: productId,
           quantity: newQty,
-        ),
+        ).then((ok) {
+          if (ok) unawaited(syncFromRemoteCart());
+        }),
       );
     }
 
@@ -437,6 +491,7 @@ class CartNotifier extends StateNotifier<List<CartItem>> {
     // no puede borrar el carrito comercial normal compartido con la web.
     final shouldClearRemoteCart = !hasQuoteSource;
 
+    ++_localCartRevision;
     state = [];
     await _saveCart();
     await clearQuoteSource();
@@ -459,7 +514,7 @@ class CartNotifier extends StateNotifier<List<CartItem>> {
   /// `expected_total` al backend como control antifallo. El backend siempre
   /// recalcula el precio oficial antes de crear el pedido.
   double get subtotal => state.fold(0, (sum, item) {
-    if (!item.product.canAddToCart) return sum;
+    if (item.isFreeGift || !item.product.canAddToCart) return sum;
 
     final price = double.tryParse(
       item.product.price.replaceAll(',', '.'),

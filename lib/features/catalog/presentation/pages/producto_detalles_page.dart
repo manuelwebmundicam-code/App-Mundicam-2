@@ -14,7 +14,6 @@ import 'package:mundicam/core/network/api_service.dart';
 import 'package:mundicam/core/analytics/mundicam_analytics_service.dart';
 import 'package:mundicam/features/cart/presentation/providers/cart_provider.dart';
 import 'package:mundicam/features/catalog/data/models/producto.dart';
-import 'package:mundicam/features/catalog/presentation/widgets/cross_sell_widgets.dart';
 import 'package:mundicam/features/quotes/data/models/local_quote_model.dart';
 import 'package:mundicam/features/quotes/presentation/providers/local_quote_provider.dart';
 import 'package:mundicam/shared/theme/app_theme.dart';
@@ -36,7 +35,7 @@ final _canViewStockDetailsProvider = FutureProvider<bool>((ref) async {
       return false;
     }
 
-    return ApiService().canCustomerViewStockDetails(wordpressId);
+    return await ApiService().canCustomerViewStockDetails(wordpressId);
   } catch (e) {
     if (kDebugMode) {
       debugPrint('Error resolviendo permiso de stock interno: $e');
@@ -1035,7 +1034,21 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
   }
 
   List<String> _descriptionLines(String text) {
-    final expanded = _expandCollapsedTechnicalText(text);
+    // Solo presentación. Algunos productos antiguos llegan con los rótulos
+    // técnicos concatenados (carrilesResolución, 1520Sensor, mmIR...).
+    // Recuperar los cortes sin alterar valores como 1/1.8 o 802.3at.
+    final separated = text
+        .replaceAllMapped(
+          RegExp(
+            r'([a-záéíóúñ0-9"”″])(?=(?:Resolución|Sensor|Lente|IR integrado|LTE/GPS|PoE)\b)',
+          ),
+          (match) => '${match.group(1)}\n',
+        )
+        .replaceAllMapped(
+          RegExp(r'(GB)(?=\d{2,3}\s*dB\b)', caseSensitive: false),
+          (match) => '${match.group(1)}\n',
+        );
+    final expanded = _expandCollapsedTechnicalText(separated);
     final result = <String>[];
 
     for (final raw in expanded.split('\n')) {
@@ -1107,12 +1120,14 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
   Widget build(BuildContext context) {
     final p = _productWithFreshStock ?? widget.product;
     final precio = _precioDouble(p);
-    final precioRegular = _precioRegularDouble(p);
-    // La app no muestra precios tachados. El backend debe devolver en price el
-    // precio real del cliente/rol; regularPrice queda solo como referencia interna.
-    const tieneDescuento = false;
-    const descuento = 0;
-    const ahorro = 0.0;
+    // Solo una promoción real verificada por el PHP muestra precio tachado.
+    // El descuento habitual de tarifa B2B no se presenta como oferta.
+    final precioRegular = p.verifiedPromotionRegularPrice ?? 0.0;
+    final tieneDescuento = precioRegular > precio;
+    final descuento = tieneDescuento
+        ? (100 * (precioRegular - precio) / precioRegular).round()
+        : 0;
+    final ahorro = tieneDescuento ? precioRegular - precio : 0.0;
     final enStock = p.hasStock;
     final bajoConsulta = p.isUnderConsultation;
     final canViewStockDetails = ref.watch(_canViewStockDetailsProvider).maybeWhen(
@@ -1724,7 +1739,7 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
     );
   }
 
-  Future<void> _addToCart() async {
+  void _addToCart() {
     if (!widget.product.canAddToCart || _isAddingToCart) return;
     final qty = _safeQuantity(widget.product);
     if (qty <= 0) return;
@@ -1742,13 +1757,6 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
       ),
     );
     if (mounted) setState(() => _isAddingToCart = false);
-
-    await showMundicamCrossSellSheet(
-      context: context,
-      ref: ref,
-      sourceProduct: widget.product,
-      onGoCart: widget.onGoCart,
-    );
   }
 
   Widget _buildSectionTitle(String title) {
@@ -1816,7 +1824,11 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
           const SizedBox(height: 12),
           ...List.generate(lines.length > 10 ? 10 : lines.length, (index) {
             final rawLine = lines[index];
-            final line = rawLine.replaceFirst(RegExp(r'^[•\-–—]+\s*'), '').trim();
+            final cleanLine = rawLine.replaceFirst(RegExp(r'^[•\-–—]+\s*'), '').trim();
+            final line = cleanLine.isEmpty ||
+                    RegExp(r'[.!?;:]$').hasMatch(cleanLine)
+                ? cleanLine
+                : '$cleanLine.';
 
             return Padding(
               padding: EdgeInsets.only(
@@ -2681,7 +2693,7 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
                                     height: 36,
                                     child: ElevatedButton.icon(
                                       onPressed: product.canAddToCart
-                                          ? () async {
+                                          ? () {
                                               ref
                                                   .read(cartProvider.notifier)
                                                   .addProduct(product, 1);
@@ -2701,13 +2713,6 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
                                                     seconds: 1,
                                                   ),
                                                 ),
-                                              );
-
-                                              await showMundicamCrossSellSheet(
-                                                context: context,
-                                                ref: ref,
-                                                sourceProduct: product,
-                                                onGoCart: widget.onGoCart,
                                               );
                                             }
                                           : null,

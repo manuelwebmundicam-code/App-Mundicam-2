@@ -12,6 +12,10 @@ class Product {
   final String sku;
   final int stockQuantity;
   final bool onSale;
+  /// Identificador de la resolución de precio hecha por el PHP comercial.
+  /// Nunca utilizar regularPrice como un tachado si solo es PVP genérico.
+  final String priceSource;
+  final String priceContext;
   final bool isInstock;
   final String shortDescription;
   final String description;
@@ -60,6 +64,8 @@ class Product {
     required this.stockQuantity,
     required this.sku,
     required this.onSale,
+    this.priceSource = '',
+    this.priceContext = '',
     required this.isInstock,
     required this.shortDescription,
     required this.description,
@@ -83,6 +89,8 @@ class Product {
     String? sku,
     int? stockQuantity,
     bool? onSale,
+    String? priceSource,
+    String? priceContext,
     bool? isInstock,
     String? shortDescription,
     String? description,
@@ -105,6 +113,8 @@ class Product {
       sku: sku ?? this.sku,
       stockQuantity: stockQuantity ?? this.stockQuantity,
       onSale: onSale ?? this.onSale,
+      priceSource: priceSource ?? this.priceSource,
+      priceContext: priceContext ?? this.priceContext,
       isInstock: isInstock ?? this.isInstock,
       shortDescription: shortDescription ?? this.shortDescription,
       description: description ?? this.description,
@@ -266,6 +276,41 @@ class Product {
   }
 
   bool get hasValidPrice => priceValue > 0;
+
+  /// Precio anterior SOLO para promociones confirmadas en el PHP de MundiCam.
+  /// El precio regular bruto puede ser PVP y NO representa necesariamente
+  /// el precio habitual de un cliente con tarifa B2B.
+  double? get verifiedPromotionRegularPrice {
+    final current = priceValue;
+    final reference = double.tryParse(regularPrice.replaceAll(',', '.').trim());
+    if (current <= 0 || reference == null || reference <= current + 0.009) {
+      return null;
+    }
+
+    final source = priceSource.toLowerCase().trim();
+    final context = priceContext.toLowerCase().trim();
+    // Este origen en el PHP significa: precio de tarifa real del usuario
+    // ANTES de aplicar un descuento adicional Flycart.
+    final isVerifiedExtraDiscount =
+        source.startsWith('role_plus_extra_discount_');
+    // Para admin la API devuelve directamente _regular_price y _sale_price.
+    // No extendemos esta excepción a tarifas cliente o comercial.
+    final isVerifiedAdminSale = context == 'admin' && onSale;
+
+    return isVerifiedExtraDiscount || isVerifiedAdminSale ? reference : null;
+  }
+
+  String? get verifiedPromotionPercentLabel {
+    final regular = verifiedPromotionRegularPrice;
+    if (regular == null) return null;
+    final percent = 100 * (regular - priceValue) / regular;
+    if (!percent.isFinite || percent <= 0.01) return null;
+    final rounded = percent.round();
+    final label = (percent - rounded).abs() < 0.06
+        ? rounded.toString()
+        : percent.toStringAsFixed(1).replaceAll('.', ',');
+    return '-$label%';
+  }
 
   // =========================
   // CONTROL COMERCIAL
@@ -453,6 +498,8 @@ class Product {
       sku: (json['sku'] ?? '').toString(),
       stockQuantity: _parseInt(json['stock_quantity']),
       onSale: _parseBool(json['on_sale']),
+      priceSource: (json['price_source'] ?? '').toString(),
+      priceContext: (json['price_context'] ?? json['role_price_context'] ?? '').toString(),
       isInstock: stockStatus == 'outofstock'
           ? false
           : (stockStatus == 'instock' ||
@@ -916,6 +963,8 @@ class Product {
       'sku': sku,
       'stock_quantity': stockQuantity,
       'on_sale': onSale,
+      'price_source': priceSource,
+      'price_context': priceContext,
       'stock_status': stockStatus.isNotEmpty
           ? stockStatus
           : (isInstock ? 'instock' : 'outofstock'),

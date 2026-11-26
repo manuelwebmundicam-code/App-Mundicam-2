@@ -1,4 +1,8 @@
 import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:mundicam/core/config/mundicam_debug_vps.dart';
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
@@ -7,6 +11,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_remote_config/firebase_remote_config.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:mundicam/firebase_options.dart';
 import 'package:mundicam/shared/theme/app_theme.dart';
@@ -85,9 +90,36 @@ class _MundicamAnalyticsLifecycleObserver with WidgetsBindingObserver {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  if (MundicamDebugVps.enabled) {
+    // flutter run -> main.dart real; Debug solo WordPress del VPS.
+    HttpOverrides.global = MundicamOnlyVpsHttpOverrides();
+    debugPrint('MUNDICAM_MAIN_VPS_ACTIVE ${MundicamDebugVps.baseUrl}');
+    unawaited(MundicamDebugVps.verifyVersion().catchError((Object error) {
+      debugPrint('MUNDICAM_MAIN_VPS_CONNECTION_ERROR $error');
+    }));
+    final prefs = await SharedPreferences.getInstance();
+    const stamp = 'mundicam_main_backend_debug_vps_1965';
+    if (prefs.getBool(stamp) != true) {
+      await ApiService().clearWordPressSession();
+      await prefs.remove('vps1965_remembered_email');
+      await prefs.remove('vps1965_remember_me_enabled');
+      await prefs.setBool(stamp, true);
+      debugPrint('MUNDICAM_MAIN_VPS_SESSION_RESET_ONCE');
+    }
+    // Se inicializa Firebase solo para las dependencias UI existentes.
+    // No arrancar mensajes push, Remote Config ni sincronizaciones con producción.
+    try {
+      await ensureFirebaseReady().timeout(const Duration(seconds: 8));
+      await FirebaseAuth.instance.signOut(); // evita conservar usuario comercial en emulador
+    } catch (e) {
+      debugPrint('MUNDICAM_MAIN_VPS Firebase UI no disponible: $e');
+    }
+  }
   await HomeWarmupState.initialize();
-  WidgetsBinding.instance.addObserver(_mundicamAnalyticsLifecycleObserver);
-  unawaited(MundicamAnalyticsService.instance.bootstrap());
+  if (!MundicamDebugVps.enabled) {
+    WidgetsBinding.instance.addObserver(_mundicamAnalyticsLifecycleObserver);
+    unawaited(MundicamAnalyticsService.instance.bootstrap());
+  }
 
   FlutterError.onError = (FlutterErrorDetails details) {
     FlutterError.presentError(details);
@@ -145,9 +177,11 @@ Future<void> main() async {
 
   // El handler debe registrarse al arrancar, pero Firebase/Remote Config no
   // deben retrasar el primer frame de iOS. La interfaz se muestra primero.
-  FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
+  if (!MundicamDebugVps.enabled) {
+    FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
+  }
   runApp(const ProviderScope(child: MyApp()));
-  unawaited(_postRunAppBootstrap());
+  if (!MundicamDebugVps.enabled) unawaited(_postRunAppBootstrap());
 }
 
 Future<void> _postRunAppBootstrap() async {
@@ -377,12 +411,12 @@ class _AuthWrapperState extends ConsumerState<AuthWrapper> {
             debugPrint(
               '⚠️ /me tardó demasiado en arranque. Se entra con el token local y las pantallas reintentarán.',
             );
-            return true;
+            return !MundicamDebugVps.enabled;
           })
         : false;
 
     if (!hasAppSession) {
-      try {
+      if (!MundicamDebugVps.enabled) try {
         await NotificationService().clearDeviceRegistration();
       } catch (e) {
         debugPrint('⚠️ No se pudo limpiar el dispositivo FCM: $e');

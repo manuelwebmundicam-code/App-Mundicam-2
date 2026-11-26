@@ -2119,6 +2119,7 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
                               maxQuantity: item.quantity > 0 ? item.quantity : 1,
                               sku: sku.trim().isNotEmpty ? sku.trim() : item.sku,
                               serialNumbers: item.serialNumbers,
+                              imageUrl: imageUrl,
                               orderDate: currentOrder.dateCreated,
                               onGoRma: widget.onGoRma,
                             ),

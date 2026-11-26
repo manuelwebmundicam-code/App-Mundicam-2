@@ -12,6 +12,7 @@ import 'package:mundicam/features/home/presentation/widgets/brand_grid.dart';
 import 'package:mundicam/core/network/api_service.dart';
 import 'package:mundicam/core/cache/home_warmup_state.dart';
 import 'package:mundicam/core/cache/category_background_warmup.dart';
+import 'package:mundicam/core/cache/category_first_page_preloader.dart';
 import 'package:mundicam/features/catalog/presentation/providers/category_provider.dart';
 import 'package:mundicam/features/home/presentation/providers/banner_mix_provider.dart';
 import 'package:mundicam/features/company/presentation/pages/empresa_page.dart';
@@ -133,11 +134,16 @@ class _HomePageState extends ConsumerState<HomePage> {
       // Inicio ya está pintado; la precarga queda fuera del primer render.
       Future<void>.delayed(const Duration(milliseconds: 1200), () {
         if (!mounted) return;
-        unawaited(CategoryBackgroundWarmup.run(
-          roots: roots,
-          hasSession: _apiService.hasStoredAppSession,
-          loadChildren: _apiService.getSubcategoriasDe,
-        ));
+        // Primero precargar taxonomía; después productos B2B secuenciales.
+        // La precarga se pausa al abrir una categoría y no bloquea Inicio.
+        unawaited(() async {
+          await CategoryBackgroundWarmup.run(
+            roots: roots,
+            hasSession: _apiService.hasStoredAppSession,
+            loadChildren: _apiService.getSubcategoriasDe,
+          );
+          if (mounted) CategoryFirstPagePreloader.schedule(roots);
+        }());
       });
     });
   }

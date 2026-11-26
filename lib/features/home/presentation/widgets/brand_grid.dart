@@ -1,6 +1,10 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:http/http.dart' as http;
 
 import 'package:mundicam/core/network/api_service.dart';
 import 'package:mundicam/features/catalog/presentation/pages/categorias_por_marca_page.dart';
@@ -112,6 +116,86 @@ FutureProvider<Map<String, String>>((ref) async {
   return assets;
 });
 
+
+// Solo estas marcas pueden consultar logotipos web: las aprobadas.
+// DMTECH y TESA ASSA ABLOY se fijan exclusivamente a assets Flutter locales.
+const _webLogoBrandKeys = <String>{
+  'teletek',
+  'anviz',
+  'imou',
+  'tenda',
+  'visonic',
+};
+
+// URLs oficiales verificadas. Evitan esperar la consulta REST de marcas
+// antes de mostrar estos tres logos; la respuesta web posterior sigue
+// teniendo prioridad si la tienda publica una imagen diferente.
+const _immediateWebBrandLogoUrls = <String, String>{
+  'anviz': 'https://www.mundicam.com/wp-content/uploads/2018/04/logo-ANVIZ-client.png',
+  'imou': 'https://www.mundicam.com/wp-content/uploads/2026/11/imou-pro-2027.png',
+  'visonic': 'https://www.mundicam.com/wp-content/uploads/2026/11/visonic-IQ-V1-scaled.png',
+};
+
+// El sitio identifica Visonic como VISONIC-IQ; la marca de la app puede
+// aparecer con la denominacion historica Visonic/Visionic.
+// Esta equivalencia es exclusiva de la imagen, NO del filtro de marcas.
+String _webLogoBrandKey(String brandName) {
+  final key = _canonicalBrandKey(brandName);
+  return key == 'visoniciq' ? 'visonic' : key;
+}
+
+// Endpoint publico de WooCommerce: solo se extraen imagenes de las cinco
+// marcas permitidas; no se consultan tokens, descuentos ni datos de clientes.
+// Si falta imagen (TELETEK actualmente), mantenemos el asset original.
+final _selectedWebBrandLogosProvider =
+    FutureProvider.autoDispose<Map<String, String>>((ref) async {
+  try {
+    final response = await http.get(
+      Uri.https('www.mundicam.com', '/wp-json/wc/store/v1/products/brands'),
+      headers: const <String, String>{
+        'Accept': 'application/json',
+        'Cache-Control': 'no-cache',
+      },
+    ).timeout(const Duration(seconds: 8));
+
+    if (response.statusCode != 200) {
+      return const <String, String>{};
+    }
+
+    final decoded = jsonDecode(response.body);
+    if (decoded is! List) {
+      return const <String, String>{};
+    }
+
+    final logos = <String, String>{};
+    for (final raw in decoded) {
+      if (raw is! Map) continue;
+      final name = raw['name']?.toString().trim() ?? '';
+      final key = _webLogoBrandKey(name);
+      if (!_webLogoBrandKeys.contains(key)) continue;
+
+      final image = raw['image'];
+      final url = image is Map
+          ? (image['src']?.toString().trim() ?? '')
+          : '';
+      if (!_isOfficialBrandLogoUrl(url)) continue;
+      logos.putIfAbsent(key, () => url);
+    }
+    return logos;
+  } catch (_) {
+    // La tienda y los logos de las demas marcas no dependen de esta consulta.
+    return const <String, String>{};
+  }
+});
+
+bool _isOfficialBrandLogoUrl(String url) {
+  final uri = Uri.tryParse(url);
+  return uri != null &&
+      uri.scheme == 'https' &&
+      (uri.host == 'www.mundicam.com' || uri.host == 'mundicam.com') &&
+      uri.path.startsWith('/wp-content/uploads/');
+}
+
 class BrandGrid extends ConsumerWidget {
   final VoidCallback? onGoCart;
   final VoidCallback? onGoQuotes;
@@ -125,6 +209,12 @@ class BrandGrid extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final brandsAsync = ref.watch(homeBrandsProvider);
+
+    final selectedWebBrandLogos =
+        ref.watch(_selectedWebBrandLogosProvider).maybeWhen(
+          data: (logos) => logos,
+          orElse: () => const <String, String>{},
+        );
 
     final localBrandAssets =
     ref.watch(homeBrandAssetsProvider).maybeWhen(
@@ -211,6 +301,7 @@ class BrandGrid extends ConsumerWidget {
 
               return _BrandCard(
                 brand: brand,
+                selectedWebBrandLogos: selectedWebBrandLogos,
                 localBrandAssets: localBrandAssets,
                 onTap: () {
                   Navigator.of(context).push(
@@ -238,11 +329,13 @@ class BrandGrid extends ConsumerWidget {
 
 class _BrandCard extends StatelessWidget {
   final Map<String, dynamic> brand;
+  final Map<String, String> selectedWebBrandLogos;
   final Map<String, String> localBrandAssets;
   final VoidCallback onTap;
 
   const _BrandCard({
     required this.brand,
+    required this.selectedWebBrandLogos,
     required this.localBrandAssets,
     required this.onTap,
   });
@@ -265,6 +358,35 @@ class _BrandCard extends StatelessWidget {
       localBrandAssets,
     );
 
+    final webLogoKey = _webLogoBrandKey(name);
+    // SOLO DMTECH y TESA ASSA ABLOY quedan fijadas a los originales
+    // aportados y aprobados para la app (assets locales, nunca desde web).
+    final approvedLocalAsset = webLogoKey == 'dmtech'
+        ? 'assets/brands/DMTECH.png'
+        : webLogoKey == 'tesaassaabloy'
+            ? 'assets/brands/Tesa-assa-abloy.webp'
+            : null;
+
+    // TELETEK y TENDA continúan con los archivos oficiales de la web.
+    // Las demás marcas conservan exactamente su tratamiento anterior.
+    final selectedWebUrl = webLogoKey == 'teletek'
+        ? 'https://www.mundicam.com/wp-content/uploads/2026/02/TELETEK-LOGO-1.png'
+        : webLogoKey == 'tenda'
+            ? 'https://www.mundicam.com/wp-content/uploads/2025/01/logo-TENDA-client-copia.png'
+            : (_webLogoBrandKeys.contains(webLogoKey)
+                ? (selectedWebBrandLogos[webLogoKey] ??
+                    _immediateWebBrandLogoUrls[webLogoKey] ?? '')
+                : '');
+    final hasSelectedWebLogo = _isOfficialBrandLogoUrl(selectedWebUrl);
+
+    // Para DMTECH y TESA se prohíbe recurrir al logo de red.
+    // Para todas las otras marcas se mantiene el comportamiento existente.
+    final displayedAssetPath = approvedLocalAsset ??
+        (hasSelectedWebLogo ? null : assetPath);
+    final displayedNetworkUrl = approvedLocalAsset != null
+        ? ''
+        : (hasSelectedWebLogo ? selectedWebUrl : imageUrl);
+
     // La propia marca es el botón completo.
     return Material(
       color: Colors.transparent,
@@ -285,8 +407,10 @@ class _BrandCard extends StatelessWidget {
             child: SizedBox.expand(
               child: _BrandLogo(
                 brandName: name,
-                assetPath: assetPath,
-                networkUrl: imageUrl,
+                assetPath: displayedAssetPath,
+                networkUrl: displayedNetworkUrl,
+                backupAssetPath: hasSelectedWebLogo ? assetPath : null,
+                cacheWebLogo: approvedLocalAsset == null && hasSelectedWebLogo,
               ),
             ),
           ),
@@ -300,11 +424,15 @@ class _BrandLogo extends StatelessWidget {
   final String brandName;
   final String? assetPath;
   final String networkUrl;
+  final String? backupAssetPath;
+  final bool cacheWebLogo;
 
   const _BrandLogo({
     required this.brandName,
     required this.assetPath,
     required this.networkUrl,
+    required this.backupAssetPath,
+    required this.cacheWebLogo,
   });
 
   @override
@@ -321,9 +449,11 @@ class _BrandLogo extends StatelessWidget {
             networkUrl.startsWith(
               'https://',
             ))) {
-      provider = NetworkImage(
-        networkUrl,
-      );
+      // Solo estas cinco marcas usan caché persistente entre aperturas.
+      // El resto de logotipos mantiene el proveedor anterior.
+      provider = cacheWebLogo
+          ? CachedNetworkImageProvider(networkUrl)
+          : NetworkImage(networkUrl);
     } else {
       provider = null;
     }
@@ -354,8 +484,21 @@ class _BrandLogo extends StatelessWidget {
               context,
               error,
               stackTrace,
-            ) =>
-                _fallback(),
+            ) {
+              // Solo en una de las marcas web: si falla el logo web,
+              // mostrar exactamente el mismo archivo local de antes.
+              if (backupAssetPath != null &&
+                  backupAssetPath!.isNotEmpty) {
+                return Image.asset(
+                  backupAssetPath!,
+                  fit: BoxFit.contain,
+                  alignment: Alignment.center,
+                  filterQuality: FilterQuality.high,
+                  errorBuilder: (_, __, ___) => _fallback(),
+                );
+              }
+              return _fallback();
+            },
           ),
         ),
       ),

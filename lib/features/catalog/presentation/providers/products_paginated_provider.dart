@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -33,30 +35,43 @@ class ProductsPaginatedNotifier extends StateNotifier<List<Product>> {
   bool _isLoading = false;
   bool _hasMore = true;
   bool _hasLoadedFirstPage = false;
+  bool _isCompletingFirstPage = false;
+  int _activePageSize = 10;
 
   Object? _lastError;
 
-  // Primera página de 10 productos para acelerar el arranque.
+  // QA opt-in: mostrar 10, después completar hasta 15 sin mezclar páginas.
+  // Hace una segunda petición ordenada: no activar en producción sin medir PHP.
+  static const bool _progressive10to15Qa = bool.fromEnvironment(
+    'MUNDICAM_CATEGORY_PROGRESSIVE_10_15',
+    defaultValue: false,
+  );
+
+  // Primera página de 10 productos en compilaciones normales.
   // Reversible: --dart-define=MUNDICAM_CATEGORY_PAGE_SIZE=15
   static const int _configuredPageSize = int.fromEnvironment(
     'MUNDICAM_CATEGORY_PAGE_SIZE',
     defaultValue: 10,
   );
-  final int _perPage = _configuredPageSize >= 5 && _configuredPageSize <= 30
+  final int _perPage = _progressive10to15Qa
+      ? 15
+      : (_configuredPageSize >= 5 && _configuredPageSize <= 30
       ? _configuredPageSize
-      : 15;
+            : 15);
 
   ProductsPaginatedNotifier({
     required this.apiService,
     required this.categoryId,
     required this.ref,
   }) : super([]) {
+    _activePageSize = _perPage;
     Future<void>.microtask(loadFirstPage);
   }
 
   bool get isLoading => _isLoading;
   bool get hasMore => _hasMore;
   bool get hasLoadedFirstPage => _hasLoadedFirstPage;
+  bool get isCompletingFirstPage => _isCompletingFirstPage;
 
   int get currentPage => _currentPage;
   int get totalPages => _totalPages;
@@ -126,6 +141,7 @@ class ProductsPaginatedNotifier extends StateNotifier<List<Product>> {
     _totalItems = 0;
     _hasMore = true;
     _hasLoadedFirstPage = false;
+    _isCompletingFirstPage = false;
     _isLoading = true;
     _lastError = null;
     state = const <Product>[];
@@ -141,9 +157,14 @@ class ProductsPaginatedNotifier extends StateNotifier<List<Product>> {
     if (_isLoading && !forceRefresh && !restartPending) return;
 
     final token = ++_requestToken;
+    final requestIdentity = apiService.catalogCacheIdentity;
 
     _currentPage = 1;
     _hasMore = true;
+    _isCompletingFirstPage = false;
+    // La búsqueda tiene paginación rápida propia de 10 en ApiService.
+    // Mantener 10 también en las páginas siguientes evita saltarse IDs.
+    _activePageSize = _progressive10to15Qa ? 10 : _perPage;
     _isLoading = true;
     _lastError = null;
 
@@ -153,13 +174,26 @@ class ProductsPaginatedNotifier extends StateNotifier<List<Product>> {
         forceRefresh: forceRefresh,
       );
 
-      if (token != _requestToken) return;
+      if (token != _requestToken || !mounted ||
+          requestIdentity != apiService.catalogCacheIdentity) return;
 
       _hasLoadedFirstPage = true;
       state = result.products;
       _totalPages = result.totalPages;
       _totalItems = result.totalItems;
       _hasMore = result.hasNextPage;
+
+      if (_progressive10to15Qa &&
+          ref.read(productFilterProvider).search.trim().isEmpty &&
+          _activePageSize == 10 &&
+          result.products.length == 10 &&
+          result.totalItems > 10) {
+        // Los 10 primeros quedan visibles antes de iniciar la segunda petición.
+        // Conservar paginación de 10 mientras se completa: evita huecos si falla.
+        _isCompletingFirstPage = true;
+        unawaited(_completeFirstPageInBackground(
+          token, forceRefresh, requestIdentity));
+      }
     } catch (e) {
       if (token != _requestToken) return;
 
@@ -177,12 +211,65 @@ class ProductsPaginatedNotifier extends StateNotifier<List<Product>> {
     }
   }
 
-  Future<void> loadNextPage({
-    bool forceRefresh = false,
-  }) async {
-    if (_isLoading || !_hasMore) return;
+  Future<void> _completeFirstPageInBackground(
+    int token,
+    bool forceRefresh,
+    String requestIdentity,
+  ) async {
+    try {
+      final full = await _loadPage(
+        page: 1,
+        perPageOverride: 15,
+        forceRefresh: forceRefresh,
+      );
+      if (!mounted || token != _requestToken ||
+          requestIdentity != apiService.catalogCacheIdentity) return;
+
+      // WooCommerce tiene que devolver la página 1 completa. Si un backend
+      // antiguo limita a 10, mantenemos la paginación segura de 10.
+      if (full.products.length <= state.length &&
+          full.totalItems > full.products.length)
+        return;
+
+      // Si cambiaron precios/reglas entre ambas consultas, reemplazar con la
+      // página 15 nueva y coherente, nunca mezclar órdenes o tarifas.
+      final previous = state;
+      final samePrefix =
+          previous.length <= full.products.length &&
+          List.generate(previous.length, (i) => i).every(
+            (i) =>
+                previous[i].id == full.products[i].id &&
+                previous[i].price == full.products[i].price,
+          );
+      _activePageSize = 15;
+      state = full.products;
+      _totalItems = full.totalItems;
+      _totalPages = full.totalPages;
+      _hasMore = full.hasNextPage;
+      if (kDebugMode) {
+        debugPrint(
+          'MUNDICAM_PROGRESSIVE_10_15 category=$categoryId '
+          'visible=${full.products.length} same_prefix=$samePrefix',
+        );
+      }
+    } catch (e) {
+      // No perder los diez primeros ni saltar elementos de la página 2.
+      // En este caso seguimos con páginas normales de 10 productos.
+      if (kDebugMode) {
+        debugPrint('MUNDICAM_PROGRESSIVE_10_15 fallback_to_10: $e');
+      }
+    } finally {
+      if (mounted && token == _requestToken) {
+        _isCompletingFirstPage = false;
+      }
+    }
+  }
+
+  Future<void> loadNextPage({bool forceRefresh = false}) async {
+    if (_isLoading || _isCompletingFirstPage || !_hasMore) return;
 
     final token = ++_requestToken;
+    final requestIdentity = apiService.catalogCacheIdentity;
 
     _isLoading = true;
     _lastError = null;
@@ -195,7 +282,8 @@ class ProductsPaginatedNotifier extends StateNotifier<List<Product>> {
         forceRefresh: forceRefresh,
       );
 
-      if (token != _requestToken) return;
+      if (token != _requestToken || !mounted ||
+          requestIdentity != apiService.catalogCacheIdentity) return;
 
       _currentPage = result.currentPage;
       _totalPages = result.totalPages;
@@ -227,31 +315,27 @@ class ProductsPaginatedNotifier extends StateNotifier<List<Product>> {
     }
   }
 
-  void refresh({
-    bool forceRefresh = false,
-  }) {
+  void refresh({bool forceRefresh = false}) {
     loadFirstPage(forceRefresh: forceRefresh);
   }
 
   Future<CatalogProductsResult> _loadPage({
     required int page,
     required bool forceRefresh,
+    int? perPageOverride,
   }) async {
+    final requestPageSize = perPageOverride ?? _activePageSize;
     final filters = ref.read(productFilterProvider);
 
     final brandName = filters.brand.trim();
     final search = filters.search.trim();
     final orderBy = filters.orderBy.trim();
 
-    final effectiveBrandId = filters.brandId ??
+    final effectiveBrandId =
+        filters.brandId ??
         await apiService
-            .getMarcaIdPorNombre(
-          brandName.isEmpty ? null : brandName,
-        )
-            .timeout(
-          const Duration(seconds: 2),
-          onTimeout: () => null,
-        );
+            .getMarcaIdPorNombre(brandName.isEmpty ? null : brandName)
+            .timeout(const Duration(seconds: 2), onTimeout: () => null);
 
     final cacheKey = _buildCacheKey(
       userKey: apiService.catalogCacheIdentity,
@@ -262,7 +346,7 @@ class ProductsPaginatedNotifier extends StateNotifier<List<Product>> {
       orderBy: orderBy,
       attributeTermIds: filters.attributeTermIds,
       page: page,
-      perPage: _perPage,
+      perPage: requestPageSize,
     );
 
     final watch = Stopwatch()..start();
@@ -278,7 +362,7 @@ class ProductsPaginatedNotifier extends StateNotifier<List<Product>> {
           brandName: brandName.isEmpty ? null : brandName,
           search: search.isEmpty ? null : search,
           page: page,
-          perPage: _perPage,
+            perPage: requestPageSize,
           orderBy: orderBy,
           attributeTermIds: filters.attributeTermIds,
           attributeLabels: filters.attributeLabels,
@@ -298,7 +382,7 @@ class ProductsPaginatedNotifier extends StateNotifier<List<Product>> {
       if (kDebugMode) {
         debugPrint(
           'MUNDICAM_CATEGORY_TIMING category=$categoryId '
-          'page=$page size=$_perPage elapsed_ms=' +
+                  'page=$page size=$requestPageSize elapsed_ms=' +
           watch.elapsedMilliseconds.toString() +
           ' force_refresh=$forceRefresh',
         );

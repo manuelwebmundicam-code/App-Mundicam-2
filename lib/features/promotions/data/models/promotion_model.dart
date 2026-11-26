@@ -27,6 +27,33 @@ class PromotionModel {
 
   bool get hasImage => imageUrl.trim().isNotEmpty;
 
+  /// Promoción de PRODUCTOS identificada por una etiqueta promocional real.
+  /// Solo URLs directas de la API del dominio comercial; nunca se deduce por
+  /// título ni por palabras como "oferta" o "descuento".
+  String? get productPromotionTagSlug {
+    final uri = Uri.tryParse(webUrl.trim());
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        uri.userInfo.isNotEmpty ||
+        uri.hasPort ||
+        uri.query.isNotEmpty ||
+        uri.fragment.isNotEmpty ||
+        (uri.host != 'mundicam.com' && uri.host != 'www.mundicam.com')) {
+      return null;
+    }
+    final segments = uri.pathSegments.where((part) => part.isNotEmpty).toList();
+    if (segments.length != 2 ||
+        (segments.first != 'etiqueta-producto' &&
+            segments.first != 'product-tag')) {
+      return null;
+    }
+    final slug = segments.last;
+    if (!RegExp(r'^promo-[a-z0-9-]+$').hasMatch(slug)) {
+      return null;
+    }
+    return slug;
+  }
+
   static String _firstWebUrl(Map<String, dynamic> json) {
     for (final key in const <String>[
       'web_url',

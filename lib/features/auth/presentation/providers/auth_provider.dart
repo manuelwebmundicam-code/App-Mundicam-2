@@ -1,6 +1,11 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mundicam/core/config/mundicam_debug_vps.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:mundicam/core/notifications/notification_service.dart';
+
+const String _authEmailKey = MundicamDebugVps.enabled
+    ? 'vps1965_user_email'
+    : 'user_email';
 
 class UserState {
   final String email;
@@ -18,7 +23,7 @@ class AuthNotifier extends StateNotifier<UserState> {
   // Carga el email guardado en el disco
   Future<void> _loadSession() async {
     final prefs = await SharedPreferences.getInstance();
-    final savedEmail = prefs.getString('user_email');
+    final savedEmail = prefs.getString(_authEmailKey);
 
     if (savedEmail != null && savedEmail.isNotEmpty) {
       state = UserState(email: savedEmail, isLoggedIn: true);
@@ -28,7 +33,7 @@ class AuthNotifier extends StateNotifier<UserState> {
   // Inicia sesión y guarda en el disco
   Future<void> login(String email) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('user_email', email);
+    await prefs.setString(_authEmailKey, email);
     state = UserState(email: email, isLoggedIn: true);
   }
 
@@ -36,7 +41,7 @@ class AuthNotifier extends StateNotifier<UserState> {
   Future<void> logout() async {
     await NotificationService().clearDeviceRegistration();
     final prefs = await SharedPreferences.getInstance();
-    await prefs.remove('user_email');
+    await prefs.remove(_authEmailKey);
     state = UserState(email: "", isLoggedIn: false);
   }
 }

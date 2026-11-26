@@ -1,4 +1,5 @@
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flutter/foundation.dart';
 
 /// Estado local del calentamiento inicial de Home.
 ///
@@ -8,7 +9,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 class HomeWarmupState {
   HomeWarmupState._();
 
-  static const String _completedKey = 'mundicam_home_warmup_complete_v1';
+  static const String _completedKey = kDebugMode
+      ? 'mundicam_home_warmup_complete_vps_debug'
+      : 'mundicam_home_warmup_complete_v1';
 
   static bool completed = false;
 

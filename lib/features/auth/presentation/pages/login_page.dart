@@ -11,6 +11,7 @@ import 'package:http/http.dart' as http;
 
 import 'package:mundicam/shared/theme/app_theme.dart';
 import 'package:mundicam/core/network/api_service.dart';
+import 'package:mundicam/core/config/mundicam_debug_vps.dart';
 import 'package:mundicam/core/analytics/mundicam_analytics_service.dart';
 import 'package:mundicam/core/notifications/notification_service.dart';
 import 'package:mundicam/app/main_screen.dart';
@@ -42,15 +43,26 @@ class _LoginPageState extends State<LoginPage> {
   static const String _registroUrl =
       'https://www.mundicam.com/altaweb-mundicam-security-distribution/';
 
-  static const String _rememberEmailKey = 'remembered_email';
-  static const String _rememberMeKey = 'remember_me_enabled';
+  static const String _rememberEmailKey = MundicamDebugVps.enabled
+      ? 'vps1965_remembered_email'
+      : 'remembered_email';
+  static const String _rememberMeKey = MundicamDebugVps.enabled
+      ? 'vps1965_remember_me_enabled'
+      : 'remember_me_enabled';
 
   // Deben coincidir con las claves usadas en ApiService.
-  static const String _wpSessionCookiePrefsKey =
-      'mundicam_wp_session_cookie';
-  static const String _wpNoncePrefsKey = 'mundicam_wp_nonce';
-  static const String _wpCartTokenPrefsKey = 'mundicam_wp_cart_token';
-  static const String _appTokenPrefsKey = 'mundicam_app_token';
+  static const String _wpSessionCookiePrefsKey = MundicamDebugVps.enabled
+      ? 'vps1965_mundicam_wp_session_cookie'
+      : 'mundicam_wp_session_cookie';
+  static const String _wpNoncePrefsKey = MundicamDebugVps.enabled
+      ? 'vps1965_mundicam_wp_nonce'
+      : 'mundicam_wp_nonce';
+  static const String _wpCartTokenPrefsKey = MundicamDebugVps.enabled
+      ? 'vps1965_mundicam_wp_cart_token'
+      : 'mundicam_wp_cart_token';
+  static const String _appTokenPrefsKey = MundicamDebugVps.enabled
+      ? 'vps1965_mundicam_app_token'
+      : 'mundicam_app_token';
 
   @override
   void initState() {
@@ -85,7 +97,7 @@ class _LoginPageState extends State<LoginPage> {
               debugPrint(
                 '⚠️ /me tardó demasiado al abrir login. Se entra con token local.',
               );
-              return true;
+              return !MundicamDebugVps.enabled;
             })
           : false;
 
@@ -187,6 +199,10 @@ class _LoginPageState extends State<LoginPage> {
 
   Future<void> _abrirRegistro() async {
     if (!mounted) return;
+    if (MundicamDebugVps.enabled) {
+      _showSnackBar('Registro desactivado mientras se prueba el VPS.', isError: true);
+      return;
+    }
 
     unawaited(
       MundicamAnalyticsService.instance.track(
@@ -473,6 +489,7 @@ class _LoginPageState extends State<LoginPage> {
     required String password,
     required Map<String, dynamic> wpResponse,
   }) async {
+    if (MundicamDebugVps.enabled) return null;
     final String? firebaseToken =
         wpResponse['firebase_token']?.toString().trim();
 
@@ -520,6 +537,7 @@ class _LoginPageState extends State<LoginPage> {
     required String password,
     required Map<String, dynamic> wpResponse,
   }) async {
+    if (MundicamDebugVps.enabled) return; // No Firebase/FCM/Firestore reales.
     try {
       final User? user = await _tryLoginFirebaseForAppSession(
         email: email,
@@ -690,7 +708,7 @@ class _LoginPageState extends State<LoginPage> {
           .validateStoredAppSession()
           .timeout(const Duration(seconds: 15), onTimeout: () {
         debugPrint('⚠️ /me tardó demasiado tras login. Se conserva sesión recién guardada.');
-        return true;
+        return !MundicamDebugVps.enabled;
       });
 
       if (!hasWpSession) {
@@ -732,7 +750,7 @@ class _LoginPageState extends State<LoginPage> {
       final hasWpSession = hasStoredToken
           ? await ApiService()
               .validateStoredAppSession()
-              .timeout(const Duration(seconds: 15), onTimeout: () => true)
+              .timeout(const Duration(seconds: 15), onTimeout: () => !MundicamDebugVps.enabled)
           : false;
 
       if (hasWpSession) {

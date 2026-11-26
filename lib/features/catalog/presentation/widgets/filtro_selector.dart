@@ -1,6 +1,10 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mundicam/core/cache/catalog_filter_snapshot_cache.dart';
 import 'package:mundicam/core/network/api_service.dart';
 import 'package:mundicam/features/catalog/data/models/producto.dart';
 import 'package:mundicam/features/catalog/presentation/providers/filter_provider.dart';
@@ -34,7 +38,19 @@ class FiltroSelector extends ConsumerStatefulWidget {
 class _FiltroSelectorState extends ConsumerState<FiltroSelector> {
   final ApiService _apiService = ApiService();
 
-  static const Duration _cacheTtl = Duration(minutes: 3);
+  // QA: ampliar la reutilización de opciones de filtros al reabrir el panel.
+  // Las claves siguen separadas por usuario, rol, categoría, marca y búsqueda.
+  // Se puede volver a 3 min con --dart-define=MUNDICAM_FILTER_CACHE_MINUTES=3.
+  static const int _configuredCacheTtlMinutes = int.fromEnvironment(
+    'MUNDICAM_FILTER_CACHE_MINUTES',
+    defaultValue: 15,
+  );
+  static const Duration _cacheTtl = Duration(
+    minutes: _configuredCacheTtlMinutes >= 1 &&
+            _configuredCacheTtlMinutes <= 30
+        ? _configuredCacheTtlMinutes
+        : 3,
+  );
   static const int _maxCacheEntries = 60;
   static final Map<String, _FilterDataCacheEntry> _filterCache = {};
 
@@ -42,6 +58,8 @@ class _FiltroSelectorState extends ConsumerState<FiltroSelector> {
   String? _error;
   List<CatalogFilterGroup> _availableFilterGroups = [];
   int _loadToken = 0;
+  Timer? _hourlyCheckTimer;
+  DateTime? _nextFilterCheckAt;
   late MundiFilters _draftFilters;
   bool _applyingFiltersAndClosing = false;
 
@@ -61,6 +79,19 @@ class _FiltroSelectorState extends ConsumerState<FiltroSelector> {
   void initState() {
     super.initState();
     _draftFilters = _withLockedBrand(ref.read(productFilterProvider));
+    // Refresh only the currently-open category. No ten-category HTTP storm,
+    // and no execution while this page is not active.
+    _hourlyCheckTimer = Timer.periodic(
+      const Duration(minutes: 1),
+      (_) {
+        final due = _nextFilterCheckAt;
+        if (!mounted || !widget.loadEnabled || _loading || due == null ||
+            DateTime.now().isBefore(due)) return;
+        // Never create overlapping scheduled requests after connectivity loss.
+        _nextFilterCheckAt = DateTime.now().add(const Duration(minutes: 5));
+        _loadFilterData(forceRefresh: true);
+      },
+    );
     if (widget.loadEnabled) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _loadFilterData();
@@ -69,9 +100,30 @@ class _FiltroSelectorState extends ConsumerState<FiltroSelector> {
   }
 
   @override
+  void dispose() {
+    _hourlyCheckTimer?.cancel();
+    _loadToken++;
+    super.dispose();
+  }
+
+  @override
   void didUpdateWidget(covariant FiltroSelector oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!oldWidget.loadEnabled && widget.loadEnabled) {
+    // Al navegar entre subcategorías nunca enseñar opciones del contexto
+    // anterior mientras la petición de la categoría nueva está pendiente.
+    final scopeChanged =
+        oldWidget.parentCategoryId != widget.parentCategoryId ||
+        oldWidget.lockedBrandId != widget.lockedBrandId ||
+        oldWidget.lockedBrandName != widget.lockedBrandName;
+    if (scopeChanged) {
+      _nextFilterCheckAt = null;
+      _loadToken++; // invalida cualquier respuesta de la categoría anterior
+      _availableFilterGroups = const <CatalogFilterGroup>[];
+      _loading = true;
+      _error = null;
+      _draftFilters = _withLockedBrand(ref.read(productFilterProvider));
+    }
+    if (widget.loadEnabled && (scopeChanged || !oldWidget.loadEnabled)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _loadFilterData();
       });
@@ -86,14 +138,23 @@ class _FiltroSelectorState extends ConsumerState<FiltroSelector> {
       }
 
       if (previous != next) {
+        // La API de facetas solo depende de categoría, marca y búsqueda.
+        // Orden y atributos seleccionados afectan al listado, no a
+        // la consulta de opciones de filtros: evitar HTTP innecesario.
+        final needsNewOptions = previous == null ||
+            _buildCacheKey(_withLockedBrand(previous)) !=
+                _buildCacheKey(_withLockedBrand(next));
         setState(() {
           _draftFilters = _withLockedBrand(next);
         });
-        if (widget.loadEnabled) _loadFilterData();
+        if (widget.loadEnabled && needsNewOptions) _loadFilterData();
       }
     });
 
     final filtroState = _draftFilters;
+    final groupsToShow = _availableFilterGroups;
+    final hasError = _error != null;
+    final hasGroups = _availableFilterGroups.isNotEmpty;
 
     return Drawer(
       width: MediaQuery.of(context).size.width * 0.92,
@@ -109,40 +170,43 @@ class _FiltroSelectorState extends ConsumerState<FiltroSelector> {
               child: RefreshIndicator(
                 color: AppColors.primary,
                 onRefresh: () => _loadFilterData(forceRefresh: true),
-                child: ListView(
+                // Renderizado perezoso de grupos: evita crear cientos de
+                // filas de atributos al abrir o actualizar el panel.
+                child: ListView.builder(
                   physics: const AlwaysScrollableScrollPhysics(
                     parent: BouncingScrollPhysics(),
                   ),
                   padding: const EdgeInsets.fromLTRB(14, 14, 14, 8),
-                  children: [
-                    if (_error != null) ...[
-                      _errorCard(_error!),
-                      const SizedBox(height: 12),
-                    ],
-                    if (_loading && _availableFilterGroups.isEmpty)
-                      _sectionCard(
+                  itemCount: (hasError ? 1 : 0) +
+                      (hasGroups && groupsToShow.isNotEmpty
+                          ? groupsToShow.length
+                          : 1),
+                  itemBuilder: (context, index) {
+                    if (hasError && index == 0) {
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: _errorCard(_error!),
+                      );
+                    }
+                    final groupIndex = index - (hasError ? 1 : 0);
+                    if (!hasGroups) {
+                      return _sectionCard(
                         title: 'Filtros',
                         icon: Icons.tune_rounded,
-                        showHeader: false,
-                        child: _loadingBox('Cargando filtros de la web...'),
-                      )
-                    else if (!_loading && _availableFilterGroups.isEmpty)
-                      _sectionCard(
-                        title: 'Filtros',
-                        icon: Icons.tune_rounded,
-                        child: _emptyInfo(
-                          'No hay filtros compatibles en este contexto.',
-                          Icons.info_outline,
-                        ),
-                      )
-                    else
-                      ..._availableFilterGroups.expand(
-                            (group) => [
-                          _buildFilterGroupCard(group),
-                          const SizedBox(height: 12),
-                        ],
-                      ),
-                  ],
+                        showHeader: !_loading,
+                        child: _loading
+                            ? _loadingBox('Cargando filtros de la web...')
+                            : _emptyInfo(
+                                'No hay filtros compatibles en este contexto.',
+                                Icons.info_outline,
+                              ),
+                      );
+                    }
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: _buildFilterGroupCard(groupsToShow[groupIndex]),
+                    );
+                  },
                 ),
               ),
             ),
@@ -151,6 +215,60 @@ class _FiltroSelectorState extends ConsumerState<FiltroSelector> {
         ),
       ),
     );
+  }
+
+  bool _canPersistCategory(MundiFilters filters) {
+    return filters.search.trim().isEmpty &&
+        (filters.brandId ?? 0) <= 0 &&
+        filters.brand.trim().isEmpty &&
+        CatalogFilterSnapshotCache.canStore(
+          scope: _apiService.catalogFilterSnapshotScope,
+          categoryId: widget.parentCategoryId,
+        );
+  }
+
+  static List<Map<String, dynamic>> _encodeFilterGroups(
+    List<CatalogFilterGroup> groups,
+  ) =>
+      groups.map((group) => <String, dynamic>{
+        'key': group.key,
+        'title': group.title,
+        'taxonomy': group.taxonomy,
+        'attribute_id': group.attributeId,
+        'options': group.options
+            .map((option) => <String, dynamic>{
+                  'id': option.id,
+                  'name': option.name,
+                  'slug': option.slug,
+                  'count': option.count,
+                })
+            .toList(),
+      }).toList();
+
+  static List<CatalogFilterGroup> _decodeFilterGroups(
+    List<Map<String, dynamic>> groups,
+  ) {
+    final result = <CatalogFilterGroup>[];
+    for (final group in groups) {
+      final rawOptions = group['options'] as List;
+      final options = rawOptions.map((raw) {
+        final option = Map<String, dynamic>.from(raw as Map);
+        return CatalogFilterOption(
+          id: option['id'] as int,
+          name: option['name'] as String,
+          slug: option['slug']?.toString() ?? '',
+          count: option['count'] as int,
+        );
+      }).toList();
+      result.add(CatalogFilterGroup(
+        key: group['key']?.toString() ?? '',
+        title: group['title'] as String,
+        taxonomy: group['taxonomy'] as String,
+        attributeId: (group['attribute_id'] as num?)?.toInt() ?? 0,
+        options: options,
+      ));
+    }
+    return result;
   }
 
   Future<void> _loadFilterData({
@@ -173,7 +291,20 @@ class _FiltroSelectorState extends ConsumerState<FiltroSelector> {
     final watch = Stopwatch()..start();
 
     if (!forceRefresh) {
+      // Solo diagnóstico: nunca registrar la clave completa ni datos B2B.
+      final previousEntry = _filterCache[cacheKey];
+      final expired = previousEntry != null && !previousEntry.isValid;
+      final otherContext = _filterCache.keys.any(
+        (key) => key.contains('|cat:${widget.parentCategoryId}|'),
+      );
       final cached = _readCache(cacheKey);
+      if (kDebugMode) {
+        debugPrint(
+          'MUNDICAM_FILTER_CACHE category=${widget.parentCategoryId} '
+          'status=${cached != null ? 'hit' : expired ? 'expired' : otherContext ? 'context_changed' : 'cold'} '
+          'entries=${_filterCache.length}',
+        );
+      }
       if (cached != null) {
         if (!mounted || requestToken != _loadToken) return;
         setState(() {
@@ -187,9 +318,48 @@ class _FiltroSelectorState extends ConsumerState<FiltroSelector> {
       }
     }
 
+    CatalogFilterSnapshot? localSnapshot;
+    final localScope = _apiService.catalogFilterSnapshotScope;
+    final canPersist = _canPersistCategory(filters);
+    if (!canPersist) _nextFilterCheckAt = null;
+    if (!forceRefresh && canPersist) {
+      localSnapshot = await CatalogFilterSnapshotCache.read(
+        scope: localScope,
+        categoryId: widget.parentCategoryId,
+      );
+      if (!mounted || requestToken != _loadToken ||
+          cacheKey != _buildCacheKey(
+              _withLockedBrand(ref.read(productFilterProvider)))) {
+        return;
+      }
+      if (localSnapshot != null) {
+        _nextFilterCheckAt = localSnapshot.checkedAt.add(
+          CatalogFilterSnapshotCache.checkEvery,
+        );
+        final visible = _decodeFilterGroups(localSnapshot.groups);
+        _writeCache(cacheKey, _FilterDataCacheEntry(
+          availableFilterGroups: visible,
+          createdAt: DateTime.now(),
+        ));
+        setState(() {
+          _availableFilterGroups = visible;
+          _loading = false;
+          _error = null;
+        });
+        if (kDebugMode) {
+          debugPrint('MUNDICAM_FILTER_DISK_CACHE category=' +
+              widget.parentCategoryId.toString() + ' status=hit refresh_due=' +
+              localSnapshot.needsCheck.toString());
+        }
+        if (!localSnapshot.needsCheck) return;
+        _nextFilterCheckAt = DateTime.now().add(const Duration(minutes: 5));
+      }
+    }
+
     if (mounted && requestToken == _loadToken) {
       setState(() {
-        _loading = true;
+        // Refresh expired metadata in the background without hiding options.
+        _loading = _availableFilterGroups.isEmpty;
         _error = null;
       });
     }
@@ -206,7 +376,7 @@ class _FiltroSelectorState extends ConsumerState<FiltroSelector> {
         categoryId: widget.parentCategoryId,
         brandId: filters.brandId,
         search: effectiveSearch,
-        forceRefresh: forceRefresh,
+        forceRefresh: forceRefresh || localSnapshot?.needsCheck == true,
         reportErrors: true,
       );
 
@@ -225,11 +395,58 @@ class _FiltroSelectorState extends ConsumerState<FiltroSelector> {
       if (!mounted || requestToken != _loadToken ||
           cacheKey != _buildCacheKey(_withLockedBrand(ref.read(productFilterProvider)))) return;
       _writeCache(cacheKey, cacheEntry);
-      setState(() {
-        _availableFilterGroups = visibleGroups;
-        _loading = false;
-        _error = null;
-      });
+      if (canPersist) {
+        _nextFilterCheckAt = DateTime.now().add(
+          CatalogFilterSnapshotCache.checkEvery,
+        );
+      }
+
+      var groupsChanged = true;
+      if (canPersist) {
+        try {
+          final newPayload = _encodeFilterGroups(visibleGroups);
+          final previous = localSnapshot ??
+              await CatalogFilterSnapshotCache.read(
+                scope: localScope,
+                categoryId: widget.parentCategoryId,
+              );
+          groupsChanged = previous == null ||
+              jsonEncode(previous.groups) != jsonEncode(newPayload);
+          if (mounted && requestToken == _loadToken &&
+              cacheKey == _buildCacheKey(
+                  _withLockedBrand(ref.read(productFilterProvider)))) {
+            await CatalogFilterSnapshotCache.write(
+              scope: localScope,
+              categoryId: widget.parentCategoryId,
+              groups: groupsChanged ? newPayload : previous!.groups,
+              originalSavedAt: groupsChanged ? null : previous!.savedAt,
+            );
+          }
+        } catch (error) {
+          // Disk issues never prevent authenticated filter delivery.
+          if (kDebugMode) {
+            debugPrint('MUNDICAM_FILTER_DISK_CACHE category=' +
+                widget.parentCategoryId.toString() + ' status=write_failed');
+          }
+        }
+      }
+
+      if (!mounted || requestToken != _loadToken ||
+          cacheKey != _buildCacheKey(
+              _withLockedBrand(ref.read(productFilterProvider)))) return;
+      if (kDebugMode) {
+        debugPrint('MUNDICAM_FILTER_CACHE_STORED category=' +
+            widget.parentCategoryId.toString() + ' groups=' +
+            visibleGroups.length.toString() + ' changed=' +
+            groupsChanged.toString());
+      }
+      if (groupsChanged || _loading || _error != null) {
+        setState(() {
+          if (groupsChanged) _availableFilterGroups = visibleGroups;
+          _loading = false;
+          _error = null;
+        });
+      }
 
       if (kDebugMode) {
         debugPrint('MUNDICAM_FILTERS_TIMING '
@@ -238,9 +455,15 @@ class _FiltroSelectorState extends ConsumerState<FiltroSelector> {
       }
     } catch (e) {
       if (!mounted || requestToken != _loadToken) return;
+      if (canPersist) {
+        _nextFilterCheckAt = DateTime.now().add(const Duration(minutes: 5));
+      }
       setState(() {
         _loading = false;
-        _error = 'No se pudieron cargar los filtros.';
+        // Keep previously authenticated options on transient server errors.
+        if (localSnapshot == null && _availableFilterGroups.isEmpty) {
+          _error = 'No se pudieron cargar los filtros.';
+        }
       });
       if (kDebugMode) {
         debugPrint('❌ Error loading web filters: $e');

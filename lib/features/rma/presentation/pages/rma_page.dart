@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:mundicam/core/analytics/mundicam_analytics_service.dart';
+import 'package:mundicam/core/network/api_service.dart';
 import 'package:mundicam/features/rma/presentation/providers/rma_provider.dart';
 import 'package:mundicam/shared/theme/app_theme.dart';
 import 'package:mundicam/shared/widgets/professional_page_app_bar.dart';
@@ -22,6 +23,67 @@ class RmaPage extends ConsumerStatefulWidget {
 
 class _RmaPageState extends ConsumerState<RmaPage> {
   String _selectedFilter = 'all';
+  final Set<String> _expandedDescriptions = <String>{};
+
+  // Una única consulta de imagen por producto durante la vida de esta pantalla.
+  // Solo lectura: no cambia el RMA ni los pedidos.
+  final Map<int, Future<String>> _rmaImageFutures = <int, Future<String>>{};
+
+  Future<String> _getRmaProductImage(int productId) async {
+    try {
+      final product = await ApiService().getProductoById(productId);
+      if (product == null || product.id != productId) return '';
+      final url = product.imageUrl.trim();
+      final uri = Uri.tryParse(url);
+      if (uri == null ||
+          (uri.scheme != 'https' && uri.scheme != 'http') ||
+          uri.host.isEmpty ||
+          uri.host == 'via.placeholder.com') {
+        return '';
+      }
+      return url;
+    } catch (_) {
+      // Si no hay foto en el catálogo, enseñar icono; no bloquear el historial.
+      return '';
+    }
+  }
+
+  Widget _rmaProductImage(int productId) {
+    Widget fallback() => const Icon(
+          Icons.inventory_2_outlined,
+          size: 28,
+          color: Color(0xFF98A2B3),
+        );
+
+    return Container(
+      width: 74,
+      height: 74,
+      padding: const EdgeInsets.all(5),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(13),
+        border: Border.all(color: const Color(0xFFE5E9F0)),
+      ),
+      child: productId <= 0
+          ? fallback()
+          : FutureBuilder<String>(
+              future: _rmaImageFutures.putIfAbsent(
+                productId,
+                () => _getRmaProductImage(productId),
+              ),
+              builder: (context, snapshot) {
+                final url = snapshot.data ?? '';
+                if (url.isEmpty) return fallback();
+                return Image.network(
+                  url,
+                  fit: BoxFit.contain,
+                  errorBuilder: (_, __, ___) => fallback(),
+                );
+              },
+            ),
+    );
+  }
+
 
   @override
   Widget build(BuildContext context) {
@@ -384,8 +446,7 @@ class _RmaPageState extends ConsumerState<RmaPage> {
           rma['serialNumber'] ??
           rma['serial'],
     );
-    final orderNumber =
-        _text(rma['order_number'] ?? rma['order_id'], fallback: '—');
+    final productId = _int(rma['product_id'], fallback: 0);
     final quantity = _int(rma['quantity'], fallback: 1);
     final purchasedQuantity = _int(rma['purchased_quantity'], fallback: quantity);
     final reason = _text(rma['reason']);
@@ -486,26 +547,74 @@ class _RmaPageState extends ConsumerState<RmaPage> {
                         ),
                       ],
                       const SizedBox(height: 13),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: _detailBox(
-                              icon: Icons.receipt_long_outlined,
-                              label: 'Pedido',
-                              value: '#$orderNumber',
+                      // Ficha compacta: foto real de catálogo y unidades del RMA.
+                      // Eliminado el pedido duplicado de esta zona.
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF8F9FC),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: const Color(0xFFE8ECF2)),
+                        ),
+                        child: Row(
+                          children: [
+                            _rmaProductImage(productId),
+                            const SizedBox(width: 13),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text(
+                                    'UNIDADES SOLICITADAS',
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      color: Color(0xFF8A94A6),
+                                      fontWeight: FontWeight.w800,
+                                      letterSpacing: 0.6,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Row(
+                                    crossAxisAlignment: CrossAxisAlignment.baseline,
+                                    textBaseline: TextBaseline.alphabetic,
+                                    children: [
+                                      Text(
+                                        '$quantity',
+                                        style: const TextStyle(
+                                          fontSize: 23,
+                                          color: Color(0xFF1D2939),
+                                          fontWeight: FontWeight.w900,
+                                          height: 1.05,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 5),
+                                      const Text(
+                                        'ud.',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: Color(0xFF667085),
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  if (purchasedQuantity > quantity) ...[
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      'De $purchasedQuantity compradas',
+                                      style: const TextStyle(
+                                        fontSize: 11,
+                                        color: Color(0xFF667085),
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
                             ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: _detailBox(
-                              icon: Icons.inventory_2_outlined,
-                              label: 'Cantidad',
-                              value: purchasedQuantity > quantity
-                                  ? '$quantity de $purchasedQuantity'
-                                  : '$quantity',
-                            ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                       if (reason.isNotEmpty) ...[
                         const SizedBox(height: 12),
@@ -545,15 +654,94 @@ class _RmaPageState extends ConsumerState<RmaPage> {
                         ),
                       ],
                       if (description.isNotEmpty) ...[
-                        const SizedBox(height: 10),
-                        Text(
-                          description,
-                          maxLines: 3,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 12,
-                            color: Color(0xFF667085),
-                            height: 1.4,
+                        const SizedBox(height: 11),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(13),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFF9FAFC),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: const Color(0xFFE7EAF0),
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Row(
+                                children: [
+                                  Icon(Icons.description_outlined,
+                                      size: 16, color: AppColors.primary),
+                                  SizedBox(width: 7),
+                                  Text(
+                                    'DESCRIPCIÓN DE LA AVERÍA',
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w900,
+                                      color: Color(0xFF344054),
+                                      letterSpacing: 0.3,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                description,
+                                maxLines: _expandedDescriptions.contains(id)
+                                    ? null : 4,
+                                overflow: _expandedDescriptions.contains(id)
+                                    ? TextOverflow.visible
+                                    : TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 14,
+                                  fontFamily: 'Roboto',
+                                  fontWeight: FontWeight.w500,
+                                  color: Color(0xFF344054),
+                                  height: 1.5,
+                                ),
+                              ),
+                              if (description.length > 145 ||
+                                  description.contains('\n')) ...[
+                                const SizedBox(height: 8),
+                                InkWell(
+                                  borderRadius: BorderRadius.circular(8),
+                                  onTap: () => setState(() {
+                                    if (!_expandedDescriptions.add(id)) {
+                                      _expandedDescriptions.remove(id);
+                                    }
+                                  }),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 2, vertical: 5,
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          _expandedDescriptions.contains(id)
+                                              ? 'Ver menos'
+                                              : 'Leer descripción completa',
+                                          style: const TextStyle(
+                                            color: AppColors.primary,
+                                            fontWeight: FontWeight.w700,
+                                            fontSize: 12.5,
+                                            fontFamily: 'Roboto',
+                                          ),
+                                        ),
+                                        const SizedBox(width: 4),
+                                        Icon(
+                                          _expandedDescriptions.contains(id)
+                                              ? Icons.expand_less_rounded
+                                              : Icons.expand_more_rounded,
+                                          size: 17,
+                                          color: AppColors.primary,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
                           ),
                         ),
                       ],
@@ -586,53 +774,6 @@ class _RmaPageState extends ConsumerState<RmaPage> {
               fontWeight: FontWeight.w800,
               fontSize: 10.5,
               color: statusData.color,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _detailBox({
-    required IconData icon,
-    required String label,
-    required String value,
-  }) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-      decoration: BoxDecoration(
-        color: const Color(0xFFFBFBFC),
-        borderRadius: BorderRadius.circular(11),
-        border: Border.all(color: const Color(0xFFEEF0F3)),
-      ),
-      child: Row(
-        children: [
-          Icon(icon, size: 15, color: const Color(0xFF667085)),
-          const SizedBox(width: 7),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  label,
-                  style: const TextStyle(
-                    fontSize: 9.5,
-                    color: Color(0xFF98A2B3),
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 1),
-                Text(
-                  value,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 11.5,
-                    color: Color(0xFF344054),
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ],
             ),
           ),
         ],

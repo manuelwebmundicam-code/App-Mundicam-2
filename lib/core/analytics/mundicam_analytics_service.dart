@@ -237,6 +237,7 @@ class MundicamAnalyticsService {
     num? value,
     Map<String, dynamic>? metadata,
   }) async {
+    if (kDebugMode) return false; // Nunca escribir analítica en producción.
     final now = DateTime.now().toUtc();
     final prefs = await SharedPreferences.getInstance();
     final appToken = _firstNonEmpty(<String?>[

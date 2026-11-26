@@ -3,9 +3,11 @@ import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
+import 'package:mundicam/core/config/mundicam_debug_vps.dart';
 import 'package:html/parser.dart' as html_parser;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:mundicam/core/cache/catalog_filter_snapshot_cache.dart';
 import 'package:mundicam/core/cache/product_cache_service.dart';
 import 'package:mundicam/core/network/vps_brand_audit.dart';
 import 'package:mundicam/core/network/vps_category_parity_audit.dart';
@@ -553,6 +555,7 @@ class ApiService {
   static final ApiService _instance = ApiService._internal();
   factory ApiService() => _instance;
 
+  // Restaurado: siempre consultar el WordPress comercial de MundiCam.
   static const String _baseUrl = 'https://www.mundicam.com';
   static const String _appNamespace = '/wp-json/mundicam-app/v1';
   static const String _filtersNamespace = '/wp-json/mundicam/v1';
@@ -569,13 +572,27 @@ class ApiService {
   static const int _fastSearchNextPageSize = 10;
   static const int _fastSearchMaxBackgroundPages = 3;
 
-  static const String _wpSessionCookiePrefsKey = 'mundicam_wp_session_cookie';
-  static const String _wpNoncePrefsKey = 'mundicam_wp_nonce';
-  static const String _wpCartTokenPrefsKey = 'mundicam_wp_cart_token';
-  static const String _appTokenPrefsKey = 'mundicam_app_token';
-  static const String _userEmailPrefsKey = 'user_email';
-  static const String _userPayloadPrefsKey = 'mundicam_app_user_payload';
-  static const String _permissionsPrefsKey = 'mundicam_app_permissions_payload';
+  static const String _wpSessionCookiePrefsKey = MundicamDebugVps.enabled
+      ? 'vps1965_mundicam_wp_session_cookie'
+      : 'mundicam_wp_session_cookie';
+  static const String _wpNoncePrefsKey = MundicamDebugVps.enabled
+      ? 'vps1965_mundicam_wp_nonce'
+      : 'mundicam_wp_nonce';
+  static const String _wpCartTokenPrefsKey = MundicamDebugVps.enabled
+      ? 'vps1965_mundicam_wp_cart_token'
+      : 'mundicam_wp_cart_token';
+  static const String _appTokenPrefsKey = MundicamDebugVps.enabled
+      ? 'vps1965_mundicam_app_token'
+      : 'mundicam_app_token';
+  static const String _userEmailPrefsKey = MundicamDebugVps.enabled
+      ? 'vps1965_user_email'
+      : 'user_email';
+  static const String _userPayloadPrefsKey = MundicamDebugVps.enabled
+      ? 'vps1965_mundicam_app_user_payload'
+      : 'mundicam_app_user_payload';
+  static const String _permissionsPrefsKey = MundicamDebugVps.enabled
+      ? 'vps1965_mundicam_app_permissions_payload'
+      : 'mundicam_app_permissions_payload';
   static const String _localDeletionBlockedIdentifiersPrefsKey =
       'mundicam_local_deletion_blocked_identifiers_v1';
 
@@ -594,20 +611,23 @@ class ApiService {
   List<Map<String, dynamic>>? _cachedBrandTerms;
   bool? _cachedBrandTermsHideEmpty;
   final Map<String, _CatalogFiltersCacheEntry> _catalogFiltersCache = {};
+  // Una sola petición de filtros por usuario, categoría, marca y búsqueda.
+  final Map<String, Future<List<CatalogFilterGroup>>> _catalogFiltersInFlight =
+      {};
+  // Evita que una petición anterior sobrescriba un refresh de filtros.
+  final Map<String, Object> _catalogFilterLatestRequest = {};
   final Map<int, CategoryModel> _knownCategories = <int, CategoryModel>{};
 
   // Prueba opt-in de árbol público completo. Nunca selecciona
   // productos comerciales ni calcula descuentos/precios/stock.
-  static const bool _useCompleteVpsCategoriesQa = bool.fromEnvironment(
-    'MUNDICAM_VPS_CATEGORY_TREE_QA',
-    defaultValue: false,
-  );
+  static const bool _useCompleteVpsCategoriesQa = false;
 
-  // Solo QA con R19 previamente validado: sin activar en apps publicadas.
-  // Al faltar soporte, el servidor antiguo sigue usando el modo histórico.
+  // PHP comercial R17 (1.9.63) admite facets_only=1: solo metadatos de
+  // filtros, sin calcular rangos B2B de precio ni agregados de stock.
+  // Desactivación reversible: --dart-define=MUNDICAM_FAST_FACETS_ONLY=false.
   static const bool _useFastFacetsOnlyQa = bool.fromEnvironment(
     'MUNDICAM_FAST_FACETS_ONLY',
-    defaultValue: false,
+    defaultValue: true,
   );
   final VpsCatalogService _vpsCompleteCategories = VpsCatalogService();
   final Set<String> _backgroundSearchPrefetchRunning = <String>{};
@@ -626,6 +646,24 @@ class ApiService {
         },
       ),
     );
+    if (MundicamDebugVps.enabled) {
+      _dio.options.followRedirects = false;
+      _dio.interceptors.add(InterceptorsWrapper(
+        onRequest: (request, handler) {
+          final method = request.method.toUpperCase();
+          if (!MundicamDebugVps.isVpsUri(request.uri) ||
+              (method != 'GET' && method != 'HEAD')) {
+            return handler.reject(DioException(
+              requestOptions: request,
+              type: DioExceptionType.cancel,
+              error: 'Solo lectura: operación bloqueada en main.dart de pruebas.',
+            ));
+          }
+          handler.next(request);
+        },
+      ));
+      debugPrint('MUNDICAM_MAIN_VPS_API=${MundicamDebugVps.baseUrl} FAST_FACETS=$_useFastFacetsOnlyQa');
+    }
   }
 
   // ================================================================
@@ -671,6 +709,9 @@ class ApiService {
       }
     }
   }
+
+  // Cache filter metadata is segregated by API origin + authenticated account.
+  String get catalogFilterSnapshotScope => _baseUrl + '|' + catalogCacheIdentity;
 
   String get catalogCacheIdentity {
     final userId =
@@ -1013,6 +1054,8 @@ class ApiService {
       if (sessionChanged) {
         ProductCacheService().clearAll();
         _catalogFiltersCache.clear();
+        _catalogFiltersInFlight.clear();
+        _catalogFilterLatestRequest.clear();
         _cachedBrandTerms = null;
         _cachedBrandTermsHideEmpty = null;
         if (kDebugMode) {
@@ -1129,6 +1172,8 @@ class ApiService {
     // no se pueden reutilizar productos cacheados de otro cliente/admin/comercial.
     ProductCacheService().clearAll();
     _catalogFiltersCache.clear();
+    _catalogFiltersInFlight.clear();
+    _catalogFilterLatestRequest.clear();
     _cachedBrandTerms = null;
     _cachedBrandTermsHideEmpty = null;
 
@@ -1335,6 +1380,9 @@ class ApiService {
 
     ProductCacheService().clearAll();
     _catalogFiltersCache.clear();
+    _catalogFiltersInFlight.clear();
+    _catalogFilterLatestRequest.clear();
+    await CatalogFilterSnapshotCache.clearAll();
     _cachedBrandTerms = null;
     _cachedBrandTermsHideEmpty = null;
 
@@ -3547,7 +3595,23 @@ class ApiService {
       return cached.groups;
     }
 
-    try {
+    // La primera petición de filtros en una categoría puede tardar varios
+    // segundos. Compartimos únicamente consultas idénticas aún pendientes,
+    // sin reutilizar datos entre cuentas, roles, marcas ni búsquedas.
+    final inFlight = !forceRefresh ? _catalogFiltersInFlight[cacheKey] : null;
+    if (inFlight != null) {
+      try {
+        return await inFlight;
+      } catch (e) {
+        if (reportErrors) rethrow;
+        return [];
+      }
+    }
+
+    final requestIdentity = Object();
+    _catalogFilterLatestRequest[cacheKey] = requestIdentity;
+
+    Future<List<CatalogFilterGroup>> fetch() async {
       final watch = Stopwatch()..start();
       final legacyQuery = CatalogFilterRequest.params(
         categoryId: categoryId,
@@ -3602,6 +3666,12 @@ class ApiService {
         data = _asMap(root['data']);
       }
 
+      // La ausencia de 'filters' o success=false no significa que la
+      // categoría esté vacía. Evitar guardar una respuesta de error.
+      if (!CatalogFilterResponseContract.isUsable(root)) {
+        throw const FormatException('La API no devolvió filtros válidos');
+      }
+
       watch.stop();
       if (kDebugMode) {
         debugPrint(
@@ -3615,6 +3685,15 @@ class ApiService {
 
       for (final rawGroup in rawGroups.whereType<Map>()) {
         final group = Map<String, dynamic>.from(rawGroup);
+        // El modo rapido de R17 incluye grupos tecnicos adicionales, no
+        // presentes en la pantalla original. No cambiar las opciones visibles
+        // al activar esta optimizacion: conservar exactamente los 16 grupos
+        // historicos y sus recuentos devueltos por WooCommerce.
+        if (_useFastFacetsOnlyQa &&
+            !usedLegacyFallback &&
+            (group['key']?.toString().startsWith('wc_attribute_') ?? false)) {
+          continue;
+        }
         final taxonomy = group['taxonomy']?.toString().trim() ?? '';
         final options = <CatalogFilterOption>[];
 
@@ -3648,18 +3727,48 @@ class ApiService {
         );
       }
 
-      _catalogFiltersCache[cacheKey] = _CatalogFiltersCacheEntry(
-        groups: groups,
-        createdAt: DateTime.now(),
-      );
+      // No guardar una respuesta de la sesión anterior tras un logout/login.
+      if (identical(_catalogFilterLatestRequest[cacheKey], requestIdentity) &&
+          cacheKey.startsWith('$catalogCacheIdentity|')) {
+        _catalogFiltersCache[cacheKey] = _CatalogFiltersCacheEntry(
+          groups: groups,
+          createdAt: DateTime.now(),
+        );
+        // Limitar solo la memoria de filtros, sin afectar a productos.
+        if (_catalogFiltersCache.length > 90) {
+          final expiredKeys = _catalogFiltersCache.entries
+              .where((entry) => !entry.value.isValid)
+              .map((entry) => entry.key)
+              .toList();
+          for (final key in expiredKeys) {
+            _catalogFiltersCache.remove(key);
+          }
+          while (_catalogFiltersCache.length > 90) {
+            _catalogFiltersCache.remove(_catalogFiltersCache.keys.first);
+          }
+        }
+      }
 
       return groups;
+    }
+
+    final request = fetch();
+    if (!forceRefresh) _catalogFiltersInFlight[cacheKey] = request;
+    try {
+      return await request;
     } catch (e) {
       if (kDebugMode) debugPrint('⚠️ Error cargando filtros catálogo: $e');
       // El drawer distingue un catálogo legítimamente sin filtros de una
       // caída de red. Otros consumidores conservan el fallback anterior.
       if (reportErrors) rethrow;
       return [];
+    } finally {
+      if (identical(_catalogFiltersInFlight[cacheKey], request)) {
+        _catalogFiltersInFlight.remove(cacheKey);
+      }
+      if (identical(_catalogFilterLatestRequest[cacheKey], requestIdentity)) {
+        _catalogFilterLatestRequest.remove(cacheKey);
+      }
     }
   }
 
@@ -3716,7 +3825,12 @@ class ApiService {
   /// Nunca devuelve productos, categorías, etiquetas ni páginas de checkout.
   Future<Uri?> resolvePromotionWebUri(PromotionModel promotion) async {
     final direct = Uri.tryParse(promotion.webUrl.trim());
-    if (_isSafePromotionWebUri(direct)) {
+    // El plugin MundiCam Promociones enlaza a etiquetas de producto
+    // promocionales (por ejemplo /etiqueta-producto/promo-ajax-...).
+    // Aceptarlas SOLO cuando la URL procede de la promoción de la API,
+    // sin relajar la búsqueda genérica ni las rutas sensibles de la web.
+    if (_isSafePromotionWebUri(direct) ||
+        _isAllowedPromotionTagUri(direct)) {
       return direct;
     }
 
@@ -3890,6 +4004,22 @@ class ApiService {
 
     // Umbral deliberadamente alto: mejor no abrir que abrir mal.
     return bestScore >= 52 ? bestUri : null;
+  }
+
+  /// Destinos explícitos de la API de promociones: etiquetas PROMO de la
+  /// tienda oficial. No se admiten otros productos, categorías, checkout,
+  /// dominios externos ni enlaces deducidos de una búsqueda por título.
+  bool _isAllowedPromotionTagUri(Uri? uri) {
+    if (uri == null || uri.scheme != 'https' || uri.userInfo.isNotEmpty ||
+        uri.hasPort) {
+      return false;
+    }
+    final host = uri.host.toLowerCase();
+    if (host != 'mundicam.com' && host != 'www.mundicam.com') {
+      return false;
+    }
+    return RegExp(r'^/(etiqueta-producto|product-tag)/promo-[a-z0-9-]+/?$')
+        .hasMatch(uri.path.toLowerCase());
   }
 
   bool _isSafePromotionWebUri(Uri? uri) {
@@ -4099,6 +4229,31 @@ class ApiService {
       if (root['success'] == false) return null;
 
       final raw = _firstList([root['cart_items'], root['items']]);
+
+      // Diagnostico QA: muestra SOLO señales de la línea promocional 214145.
+      // No imprime credenciales, identidades, direcciones ni el carrito completo.
+      if (kDebugMode) {
+        debugPrint('MUNDICAM_REGALO_QA_DIAGNOSTICO_ACTIVO=1');
+        for (final row in raw.whereType<Map>()) {
+          final giftProductId = int.tryParse(
+                (row['product_id'] ?? row['id'] ?? '').toString(),
+              ) ?? 0;
+          if (giftProductId != 214145) continue;
+          debugPrint(
+            'MUNDICAM_REGALO_CART_214145 '
+            'is_free_gift=${row['is_free_gift'] == true} '
+            'key_gift=${row['key']?.toString() == 'flycart-gift-214145'} '
+            'rule_id=${row['flycart_rule_id'] ?? 'none'} '
+            'price=${row['price'] ?? 'none'} '
+            'unit_price=${row['unit_price'] ?? 'none'} '
+            'line_total=${row['line_total'] ?? 'none'} '
+            'display_price=${row['display_price'] ?? 'none'} '
+            'customer_price=${row['customer_price'] ?? 'none'} '
+            'can_add=${row['can_add_to_cart'] ?? 'none'} '
+            'purchasable=${row['is_purchasable'] ?? 'none'}',
+          );
+        }
+      }
 
       return raw
           .whereType<Map>()
@@ -4325,6 +4480,30 @@ class ApiService {
           ? nested
           : root;
       if (data['success'] == false) return null;
+
+      // Diagnostico QA del calculo oficial, sin generar ni cobrar pedidos.
+      if (kDebugMode) {
+        final rows = _firstList([data['line_items']]);
+        var found = false;
+        for (final row in rows.whereType<Map>()) {
+          final giftProductId = int.tryParse(
+                (row['product_id'] ?? '').toString(),
+              ) ?? 0;
+          if (giftProductId != 214145) continue;
+          found = true;
+          debugPrint(
+            'MUNDICAM_REGALO_PREVIEW_214145 '
+            'is_free_gift=${row['is_free_gift'] == true} '
+            'rule_id=${row['flycart_rule_id'] ?? 'none'} '
+            'price_source=${row['price_source'] ?? 'none'} '
+            'unit_price=${row['unit_price'] ?? 'none'} '
+            'line_total=${row['line_total'] ?? 'none'}',
+          );
+        }
+        if (!found) {
+          debugPrint('MUNDICAM_REGALO_PREVIEW_214145 missing=true');
+        }
+      }
       return OrderPreviewResult.fromJson(data);
     } on DioException catch (e) {
       if (kDebugMode)
@@ -5123,6 +5302,9 @@ class ApiService {
     int variationId = 0,
     required int quantity,
     String serialNumber = '',
+    String productLine = '',
+    String manufacturer = '',
+    String faultDescription = '',
     required String motivo,
     required String descripcion,
   }) async {
@@ -5140,6 +5322,9 @@ class ApiService {
           if (variationId > 0) 'variation_id': variationId,
           'quantity': safeQuantity,
           if (serialNumber.trim().isNotEmpty) 'sn': serialNumber.trim(),
+          if (productLine.trim().isNotEmpty) 'product_line': productLine.trim(),
+          if (manufacturer.trim().isNotEmpty) 'manufacturer': manufacturer.trim(),
+          if (faultDescription.trim().isNotEmpty) 'fault_description': faultDescription.trim(),
           'reason': motivo,
           'motivo': motivo,
           'description': descripcion,

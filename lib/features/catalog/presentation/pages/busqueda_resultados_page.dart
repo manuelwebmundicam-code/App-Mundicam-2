@@ -13,7 +13,6 @@ import 'package:mundicam/features/catalog/data/models/producto.dart';
 import 'package:mundicam/features/catalog/presentation/pages/producto_detalles_page.dart';
 import 'package:mundicam/features/catalog/presentation/pages/productos_por_categoria.dart';
 import 'package:mundicam/features/catalog/presentation/providers/filter_provider.dart';
-import 'package:mundicam/features/catalog/presentation/widgets/cross_sell_widgets.dart';
 import 'package:mundicam/features/quotes/data/models/local_quote_model.dart';
 import 'package:mundicam/features/quotes/presentation/providers/local_quote_provider.dart';
 import 'package:mundicam/features/quotes/presentation/widgets/quote_selection_dialog.dart';
@@ -23,7 +22,7 @@ import 'package:mundicam/shared/widgets/professional_page_app_bar.dart';
 
 final _searchCanViewStockDetailsProvider = FutureProvider<bool>((ref) async {
   try {
-    return ApiService().currentSessionCanViewStockDetails();
+    return await ApiService().currentSessionCanViewStockDetails();
   } catch (e) {
     if (kDebugMode) {
       debugPrint('Error resolviendo permiso de stock en búsqueda: $e');
@@ -2004,9 +2003,22 @@ class _ProductTileBusquedaState extends ConsumerState<ProductTileBusqueda> {
       return '';
     }
 
-    return raw
-        .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
-        .replaceAll(RegExp(r'</p>', caseSensitive: false), '\n')
+    // Solo presentación: WooCommerce sigue guardando el texto original.
+    // Cada elemento HTML (lista/párrafo/salto) se presenta separado por punto.
+    // Algunos textos antiguos llegan ya pegados; se corrigen únicamente
+    // uniones técnicas inequívocas, sin tocar números como 1/1.8 o 802.3at.
+    final separated = raw
+        .replaceAll(
+          RegExp(r'<br\b[^>]*>', caseSensitive: false), '\n')
+        .replaceAll(
+          RegExp(r'</(?:li|p|div|tr|h[1-6])\s*>', caseSensitive: false),
+          '\n',
+        )
+        .replaceAll(
+          RegExp(r'<(?:li|p|div|tr|h[1-6])(?:\s[^>]*)?>',
+              caseSensitive: false),
+          '\n',
+        )
         .replaceAll(RegExp(r'<[^>]*>'), ' ')
         .replaceAll('&nbsp;', ' ')
         .replaceAll('&amp;', '&')
@@ -2017,14 +2029,29 @@ class _ProductTileBusquedaState extends ConsumerState<ProductTileBusqueda> {
         .replaceAll('&ndash;', '-')
         .replaceAll('&mdash;', '-')
         .replaceAll(RegExp(r'&[^;]+;'), ' ')
+        // Ejemplos reales: carrilesResolución, 1520Sensor,
+        // mmIR integrado, mLTE/GPS y tráficoPoE.
+        .replaceAllMapped(
+          RegExp(
+            r'([a-záéíóúñ0-9"”″])(?=(?:Resolución|Sensor|Lente|IR integrado|LTE/GPS|PoE)\b)',
+          ),
+          (match) => '${match.group(1)}\n',
+        )
+        // Otro caso real: «512 GB140 dB» son dos características.
+        .replaceAllMapped(
+          RegExp(r'(GB)(?=\d{2,3}\s*dB\b)', caseSensitive: false),
+          (match) => '${match.group(1)}\n',
+        );
+
+    return separated
         .split('\n')
-        .map((line) {
-          return line
-              .replaceAll(RegExp(r'^\s*[•\-*–—·]+\s*'), '')
-              .replaceAll(RegExp(r'\s+'), ' ')
-              .trim();
-        })
+        .map((line) => line
+            .replaceAll(RegExp(r'^\s*[•\-*–—·]+\s*'), '')
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .trim())
         .where((line) => line.isNotEmpty)
+        .map((line) => RegExp(r'[.!?;:]$').hasMatch(line) ? line : '$line.')
+        // Una característica por línea: no volver a pegarlas en un párrafo.
         .join('\n')
         .trim();
   }
@@ -2067,6 +2094,8 @@ class _ProductTileBusquedaState extends ConsumerState<ProductTileBusqueda> {
   Widget build(BuildContext context) {
     final p = widget.p;
     final precio = _precioDouble(p);
+    final precioAnteriorPromo = p.verifiedPromotionRegularPrice;
+    final etiquetaPromo = p.verifiedPromotionPercentLabel;
     final descripcionTarjeta = _descripcionTarjeta(p);
 
     return RepaintBoundary(
@@ -2147,9 +2176,9 @@ class _ProductTileBusquedaState extends ConsumerState<ProductTileBusqueda> {
                             LayoutBuilder(
                               builder: (context, constraints) {
                                 const descriptionStyle = TextStyle(
-                                  fontSize: 10.8,
+                                  fontSize: 11.4,
                                   color: Color(0xFF6B7280),
-                                  height: 1.23,
+                                  height: 1.4,
                                   fontWeight: FontWeight.w500,
                                 );
 
@@ -2208,21 +2237,63 @@ class _ProductTileBusquedaState extends ConsumerState<ProductTileBusqueda> {
                               final compactPriceRow =
                                   priceConstraints.maxWidth < 300;
 
-                              final priceWidget = FittedBox(
-                                fit: BoxFit.scaleDown,
-                                alignment: Alignment.centerLeft,
-                                child: Text(
-                                  _formatearPrecioCompleto(precio),
-                                  maxLines: 1,
-                                  softWrap: false,
-                                  style: TextStyle(
-                                    fontSize: precio > 0 ? 22 : 18,
-                                    fontWeight: FontWeight.w900,
-                                    color: AppColors.primary,
-                                    fontFamily: 'Oswald',
-                                    height: 1,
+                              final priceWidget = Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  if (precioAnteriorPromo != null) ...[
+                                    Wrap(
+                                      spacing: 8,
+                                      runSpacing: 3,
+                                      crossAxisAlignment: WrapCrossAlignment.center,
+                                      children: [
+                                        Text(
+                                          _formatearPrecioCompleto(precioAnteriorPromo),
+                                          style: const TextStyle(
+                                            fontSize: 12,
+                                            color: Color(0xFF6B7280),
+                                            decoration: TextDecoration.lineThrough,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                        if (etiquetaPromo != null)
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 7, vertical: 2),
+                                            decoration: BoxDecoration(
+                                              color: const Color(0xFFFDEBEC),
+                                              borderRadius: BorderRadius.circular(7),
+                                            ),
+                                            child: Text(
+                                              etiquetaPromo,
+                                              style: const TextStyle(
+                                                color: AppColors.primary,
+                                                fontWeight: FontWeight.w800,
+                                                fontSize: 11,
+                                              ),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 3),
+                                  ],
+                                  FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    alignment: Alignment.centerLeft,
+                                    child: Text(
+                                      _formatearPrecioCompleto(precio),
+                                      maxLines: 1,
+                                      softWrap: false,
+                                      style: TextStyle(
+                                        fontSize: precio > 0 ? 22 : 18,
+                                        fontWeight: FontWeight.w900,
+                                        color: AppColors.primary,
+                                        fontFamily: 'Oswald',
+                                        height: 1,
+                                      ),
+                                    ),
                                   ),
-                                ),
+                                ],
                               );
 
                               final chips = <Widget>[
@@ -2287,7 +2358,7 @@ class _ProductTileBusquedaState extends ConsumerState<ProductTileBusqueda> {
                       height: 44,
                       child: ElevatedButton.icon(
                         onPressed: _puedeComprar
-                            ? () async {
+                            ? () {
                                 final qty = _cantidadSegura;
                                 ref.read(cartProvider.notifier).addProduct(p, qty);
                                 ScaffoldMessenger.of(context).clearSnackBars();
@@ -2298,13 +2369,6 @@ class _ProductTileBusquedaState extends ConsumerState<ProductTileBusqueda> {
                                     duration: const Duration(seconds: 1),
                                     behavior: SnackBarBehavior.floating,
                                   ),
-                                );
-
-                                await showMundicamCrossSellSheet(
-                                  context: context,
-                                  ref: ref,
-                                  sourceProduct: p,
-                                  onGoCart: widget.onGoCart,
                                 );
                               }
                             : null,

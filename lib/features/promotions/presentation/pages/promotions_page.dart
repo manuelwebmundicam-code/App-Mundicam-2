@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mundicam/core/network/api_service.dart';
 import 'package:mundicam/features/promotions/data/models/promotion_model.dart';
 import 'package:mundicam/features/promotions/presentation/providers/promotions_provider.dart';
+import 'package:mundicam/features/promotions/presentation/pages/promotion_products_page.dart';
 import 'package:mundicam/shared/theme/app_theme.dart';
 import 'package:mundicam/shared/widgets/mundicam_webview_page.dart';
 import 'package:mundicam/shared/widgets/professional_page_app_bar.dart';
@@ -16,6 +17,21 @@ class PromotionsPage extends ConsumerWidget {
     BuildContext context,
     PromotionModel promotion,
   ) async {
+    // Una etiqueta de productos PROMO abre el catálogo NATIVO. Las demás
+    // promociones mantienen la apertura web que ya funcionaba.
+    final productTagSlug = promotion.productPromotionTagSlug;
+    if (productTagSlug != null) {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => PromotionProductsPage(
+            promotion: promotion,
+            tagSlug: productTagSlug,
+          ),
+        ),
+      );
+      return;
+    }
+
     final messenger = ScaffoldMessenger.of(context);
 
     messenger.hideCurrentSnackBar();
