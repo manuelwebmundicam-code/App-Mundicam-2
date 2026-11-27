@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:mundicam/core/network/api_service.dart';
 import 'package:mundicam/core/analytics/mundicam_analytics_service.dart';
+import 'package:mundicam/core/pdf/mundicam_quote_pdf_service.dart';
 import 'package:mundicam/core/reviews/mundicam_review_service.dart';
 import 'package:mundicam/shared/theme/app_theme.dart';
 import 'package:mundicam/shared/widgets/professional_page_app_bar.dart';
@@ -370,6 +371,80 @@ class _QuotesPageState extends ConsumerState<QuotesPage> {
       return items;
     } finally {
       _webItemsFutures.remove(quote.id);
+    }
+  }
+
+  // Exportación de una COPIA del presupuesto, sin editar el servidor ni
+  // recalcular precios por rol / descuentos Flycart.
+  Future<void> _exportWebQuotePdf(QuoteMundicam quote) async {
+    if (_processingQuoteId != null) return;
+    setState(() => _processingQuoteId = 'pdf_web_${quote.id}');
+    try {
+      final items = await _loadWebQuoteItems(quote);
+      if (items.isEmpty)
+        throw StateError(
+          'No se pudieron cargar los productos del presupuesto WEB.',
+        );
+      await MundicamQuotePdfService.share(
+        isLocal: false,
+        identifier: quote.id,
+        title: 'Presupuesto WEB #${quote.orderIdRaw}',
+        date: DateTime.now(),
+        status: quote.statusLabel,
+        items: items
+            .map(
+              (item) => MundicamQuotePdfLine(
+                description: item.name,
+                sku: item.sku,
+                quantity: item.quantity,
+                unitPrice: item.unitPrice,
+                lineTotal: item.total,
+              ),
+            )
+            .toList(growable: false),
+        total: quote.total,
+      );
+    } catch (error) {
+      if (mounted)
+        _showSnackBar(
+          'No se pudo preparar el PDF: $error',
+          Colors.red.shade700,
+        );
+    } finally {
+      if (mounted) setState(() => _processingQuoteId = null);
+    }
+  }
+
+  Future<void> _exportLocalQuotePdf(LocalQuote quote) async {
+    if (_processingQuoteId != null) return;
+    setState(() => _processingQuoteId = 'pdf_local_${quote.orderId}');
+    try {
+      await MundicamQuotePdfService.share(
+        isLocal: true,
+        identifier: quote.orderId,
+        title: quote.nombre,
+        date: quote.fechaCreacion,
+        status: 'Borrador local',
+        items: quote.items
+            .map(
+              (item) => MundicamQuotePdfLine(
+                description: item.productName,
+                quantity: item.quantity,
+                unitPrice: item.price,
+                lineTotal: item.subtotal,
+              ),
+            )
+            .toList(growable: false),
+        total: quote.total,
+      );
+    } catch (error) {
+      if (mounted)
+        _showSnackBar(
+          'No se pudo preparar el PDF: $error',
+          Colors.red.shade700,
+        );
+    } finally {
+      if (mounted) setState(() => _processingQuoteId = null);
     }
   }
 
@@ -1035,11 +1110,16 @@ class _QuotesPageState extends ConsumerState<QuotesPage> {
             const SizedBox(height: 12),
             ...quote.items.map((item) => _buildLocalItemTile(quote, item)),
             const SizedBox(height: 14),
-            if (!isProcessing) _buildCardButtons(
-              onDelete: () => _eliminarLocalQuote(quote.orderId, quote.nombre),
-              onSave: () => _guardarLocalPresupuesto(quote),
-              onAccept: () => _aceptarLocalYIrAlCarrito(quote),
-            ),
+            if (!isProcessing) ...[
+              _buildOutlinedButton('Guardar PDF', Icons.picture_as_pdf_outlined,
+                  const Color(0xFFA60909), () => _exportLocalQuotePdf(quote)),
+              const SizedBox(height: 10),
+              _buildCardButtons(
+                onDelete: () => _eliminarLocalQuote(quote.orderId, quote.nombre),
+                onSave: () => _guardarLocalPresupuesto(quote),
+                onAccept: () => _aceptarLocalYIrAlCarrito(quote),
+              ),
+            ],
           ],
         ),
       ),
@@ -1110,6 +1190,9 @@ class _QuotesPageState extends ConsumerState<QuotesPage> {
             _buildWebExpandedContent(quote),
             if (!isProcessing) ...[
               const SizedBox(height: 14),
+              _buildOutlinedButton('Guardar PDF', Icons.picture_as_pdf_outlined,
+                  const Color(0xFFA60909), () => _exportWebQuotePdf(quote)),
+              const SizedBox(height: 10),
               _buildGradientButton(
                 'ACEPTAR Y PAGAR',
                 Icons.shopping_cart_rounded,

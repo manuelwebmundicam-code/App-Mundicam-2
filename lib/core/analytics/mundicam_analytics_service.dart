@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:http/http.dart' as http;
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Analítica operativa de MundiCam.
@@ -27,14 +28,15 @@ class MundicamAnalyticsService {
   static const String _appTokenKey = 'mundicam_app_token';
   static const String _cartTokenKey = 'mundicam_wp_cart_token';
 
-  /// Puede sobrescribirse en compilación con --dart-define.
-  static const String appVersion = String.fromEnvironment(
+  /// Lee la versión instalada; --dart-define solo como respaldo técnico.
+  static const String _appVersionOverride = String.fromEnvironment(
     'MUNDICAM_APP_VERSION',
-    defaultValue: '1.7.6',
+    defaultValue: '',
   );
 
   static const Duration _requestTimeout = Duration(seconds: 4);
   static const Duration _foregroundSessionGap = Duration(minutes: 30);
+  static const Duration _heartbeatInterval = Duration(minutes: 2);
 
   final Random _random = Random.secure();
   final Expando<String> _trackedRoutes = Expando<String>();
@@ -45,6 +47,33 @@ class MundicamAnalyticsService {
   int _eventSequence = 0;
   DateTime? _backgroundedAt;
   bool _bootstrapped = false;
+  bool _isForeground = true;
+  Timer? _heartbeatTimer;
+  Future<String>? _appVersionFuture;
+
+  Future<String> _resolvedAppVersion() {
+    return _appVersionFuture ??= PackageInfo.fromPlatform().then(
+      (info) => '${info.version}+${info.buildNumber}',
+      onError: (Object error) =>
+          _appVersionOverride.isNotEmpty ? _appVersionOverride : 'unknown',
+    );
+  }
+
+  /// Pulso ligero para contabilizar instalaciones activas, solo en primer plano.
+  /// Un fallo de red no afecta al uso de la app ni inicia reintentos agresivos.
+  void _startHeartbeat() {
+    _heartbeatTimer?.cancel();
+    if (!_isForeground || kDebugMode) return;
+    _heartbeatTimer = Timer.periodic(_heartbeatInterval, (_) {
+      unawaited(
+        track(
+          eventName: 'app_heartbeat',
+          dedupeKey: 'app_heartbeat',
+          dedupeWindow: const Duration(minutes: 1),
+        ),
+      );
+    });
+  }
 
   String get platform {
     if (Platform.isIOS) return 'ios';
@@ -98,7 +127,7 @@ class MundicamAnalyticsService {
       return <String, dynamic>{
         'installation_id': await installationId(),
         'platform': platform,
-        'app_version': appVersion,
+        'app_version': await _resolvedAppVersion(),
         'device_model': deviceModel,
         'session_id': sessionId,
       };
@@ -109,7 +138,7 @@ class MundicamAnalyticsService {
       return <String, dynamic>{
         'installation_id': _installationId ?? 'mc_${_randomHex(32)}',
         'platform': platform,
-        'app_version': appVersion,
+        'app_version': await _resolvedAppVersion(),
         'device_model': deviceModel,
         'session_id': sessionId,
       };
@@ -134,6 +163,7 @@ class MundicamAnalyticsService {
     if (_bootstrapped) return;
     _bootstrapped = true;
     sessionId;
+    _startHeartbeat();
 
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -159,10 +189,15 @@ class MundicamAnalyticsService {
         state == AppLifecycleState.inactive ||
         state == AppLifecycleState.detached) {
       _backgroundedAt ??= DateTime.now();
+      _isForeground = false;
+      _heartbeatTimer?.cancel();
+      _heartbeatTimer = null;
       return;
     }
 
     if (state != AppLifecycleState.resumed) return;
+    _isForeground = true;
+    if (_bootstrapped) _startHeartbeat();
 
     final backgroundedAt = _backgroundedAt;
     _backgroundedAt = null;
@@ -237,8 +272,9 @@ class MundicamAnalyticsService {
     num? value,
     Map<String, dynamic>? metadata,
   }) async {
-    if (kDebugMode) return false; // Nunca escribir analítica en producción.
+    if (kDebugMode) return false; // No enviar eventos QA a la analítica real.
     final now = DateTime.now().toUtc();
+    final version = await _resolvedAppVersion();
     final prefs = await SharedPreferences.getInstance();
     final appToken = _firstNonEmpty(<String?>[
       prefs.getString(_appTokenKey),
@@ -249,7 +285,7 @@ class MundicamAnalyticsService {
       'installation_id': await installationId(),
       'event_name': eventName,
       'platform': platform,
-      'app_version': appVersion,
+      'app_version': version,
       'device_model': deviceModel,
       'session_id': sessionId,
       'event_id': _newEventId(eventName, now),
@@ -266,7 +302,7 @@ class MundicamAnalyticsService {
       'Accept': 'application/json',
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
-      'User-Agent': 'MundiCam-App-Flutter/$appVersion',
+      'User-Agent': 'MundiCam-App-Flutter/$version',
       if (appToken.isNotEmpty) 'Authorization': 'Bearer $appToken',
     };
 
