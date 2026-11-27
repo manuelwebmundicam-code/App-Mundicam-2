@@ -640,10 +640,10 @@ class _FiltroSelectorState extends ConsumerState<FiltroSelector> {
       Map<String, String>.from(effectiveDraft.attributeGroupLabels),
     );
 
+    // La pantalla del catálogo ya escucha productFilterProvider y recarga
+    // al cambiar los filtros. No lanzar un segundo reload al cerrar:
+    // puede repetir el orden B2B de toda la categoría innecesariamente.
     Navigator.pop(context);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      widget.onApplyFilters?.call();
-    });
   }
 
   void _cerrarDrawer() => Navigator.pop(context);
