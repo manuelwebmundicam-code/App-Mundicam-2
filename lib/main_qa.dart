@@ -259,7 +259,7 @@ class _QaHomeState extends State<_QaHome> {
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('MundiCam · Android QA VPS')),
     body: ListView(padding: const EdgeInsets.all(18), children: [
-      const Text('ENTORNO SEPARADO · http://127.0.0.1:8770',
+      const Text('PRUEBAS AISLADAS · ENTORNO SEPARADO · http://127.0.0.1:8770',
         style: TextStyle(fontWeight: FontWeight.bold, color: Colors.deepOrange)),
       _section('1. Comprobar PHP del VPS'),
       FilledButton.tonal(key: const Key('qa_status_button'), onPressed: _busy ? null : () => _run(() async {
