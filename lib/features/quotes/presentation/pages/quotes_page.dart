@@ -376,7 +376,7 @@ class _QuotesPageState extends ConsumerState<QuotesPage> {
 
   // Exportación de una COPIA del presupuesto, sin editar el servidor ni
   // recalcular precios por rol / descuentos Flycart.
-  Future<void> _exportWebQuotePdf(QuoteMundicam quote) async {
+  Future<void> _exportWebQuotePdf(QuoteMundicam quote, {required bool saveToPhone}) async {
     if (_processingQuoteId != null) return;
     setState(() => _processingQuoteId = 'pdf_web_${quote.id}');
     try {
@@ -385,7 +385,8 @@ class _QuotesPageState extends ConsumerState<QuotesPage> {
         throw StateError(
           'No se pudieron cargar los productos del presupuesto WEB.',
         );
-      await MundicamQuotePdfService.share(
+      final saved = await MundicamQuotePdfService.export(
+        saveToPhone: saveToPhone,
         isLocal: false,
         identifier: quote.id,
         title: 'Presupuesto WEB #${quote.orderIdRaw}',
@@ -404,6 +405,9 @@ class _QuotesPageState extends ConsumerState<QuotesPage> {
             .toList(growable: false),
         total: quote.total,
       );
+      if (saveToPhone && saved && mounted) {
+        _showSnackBar('PDF guardado en el teléfono.', Colors.green.shade700);
+      }
     } catch (error) {
       if (mounted)
         _showSnackBar(
@@ -415,11 +419,12 @@ class _QuotesPageState extends ConsumerState<QuotesPage> {
     }
   }
 
-  Future<void> _exportLocalQuotePdf(LocalQuote quote) async {
+  Future<void> _exportLocalQuotePdf(LocalQuote quote, {required bool saveToPhone}) async {
     if (_processingQuoteId != null) return;
     setState(() => _processingQuoteId = 'pdf_local_${quote.orderId}');
     try {
-      await MundicamQuotePdfService.share(
+      final saved = await MundicamQuotePdfService.export(
+        saveToPhone: saveToPhone,
         isLocal: true,
         identifier: quote.orderId,
         title: quote.nombre,
@@ -437,6 +442,9 @@ class _QuotesPageState extends ConsumerState<QuotesPage> {
             .toList(growable: false),
         total: quote.total,
       );
+      if (saveToPhone && saved && mounted) {
+        _showSnackBar('PDF guardado en el teléfono.', Colors.green.shade700);
+      }
     } catch (error) {
       if (mounted)
         _showSnackBar(
@@ -1111,8 +1119,11 @@ class _QuotesPageState extends ConsumerState<QuotesPage> {
             ...quote.items.map((item) => _buildLocalItemTile(quote, item)),
             const SizedBox(height: 14),
             if (!isProcessing) ...[
-              _buildOutlinedButton('Guardar PDF', Icons.picture_as_pdf_outlined,
-                  const Color(0xFFA60909), () => _exportLocalQuotePdf(quote)),
+              _buildOutlinedButton('Guardar en el teléfono', Icons.download_rounded,
+                  const Color(0xFFA60909), () => _exportLocalQuotePdf(quote, saveToPhone: true)),
+              const SizedBox(height: 8),
+              _buildOutlinedButton('Compartir PDF', Icons.share_outlined,
+                  const Color(0xFF526071), () => _exportLocalQuotePdf(quote, saveToPhone: false)),
               const SizedBox(height: 10),
               _buildCardButtons(
                 onDelete: () => _eliminarLocalQuote(quote.orderId, quote.nombre),
@@ -1190,8 +1201,11 @@ class _QuotesPageState extends ConsumerState<QuotesPage> {
             _buildWebExpandedContent(quote),
             if (!isProcessing) ...[
               const SizedBox(height: 14),
-              _buildOutlinedButton('Guardar PDF', Icons.picture_as_pdf_outlined,
-                  const Color(0xFFA60909), () => _exportWebQuotePdf(quote)),
+              _buildOutlinedButton('Guardar en el teléfono', Icons.download_rounded,
+                  const Color(0xFFA60909), () => _exportWebQuotePdf(quote, saveToPhone: true)),
+              const SizedBox(height: 8),
+              _buildOutlinedButton('Compartir PDF', Icons.share_outlined,
+                  const Color(0xFF526071), () => _exportWebQuotePdf(quote, saveToPhone: false)),
               const SizedBox(height: 10),
               _buildGradientButton(
                 'ACEPTAR Y PAGAR',

@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
+import 'package:flutter_file_dialog/flutter_file_dialog.dart';
 
 /// Datos congelados del presupuesto: esta clase nunca calcula precios B2B.
 class MundicamQuotePdfLine {
@@ -23,7 +24,10 @@ class MundicamQuotePdfLine {
 class MundicamQuotePdfService {
   const MundicamQuotePdfService._();
 
-  static Future<void> share({
+  /// Guardar abre selector de carpeta, compartir abre menú Android/iOS.
+  /// Devuelve false solo si se cancela el guardado local.
+  static Future<bool> export({
+    required bool saveToPhone,
     required bool isLocal,
     required String identifier,
     required String title,
@@ -174,11 +178,22 @@ class MundicamQuotePdfService {
       ),
     );
     final Uint8List bytes = await pdf.save();
-    await Printing.sharePdf(
-      bytes: bytes,
-      filename:
-          'MundiCam_${isLocal ? 'borrador' : 'presupuesto'}_${shortId.isEmpty ? 'sin_id' : shortId}.pdf',
-    );
+    final fileName =
+        'MundiCam_${isLocal ? 'borrador' : 'presupuesto'}_${shortId.isEmpty ? 'sin_id' : shortId}.pdf';
+    if (saveToPhone) {
+      // SAF en Android y selector de Archivos en iOS: no envía datos
+      // a Gmail, Drive ni terceros. El usuario elige la carpeta.
+      final savedPath = await FlutterFileDialog.saveFile(
+        params: SaveFileDialogParams(
+          data: bytes,
+          fileName: fileName,
+          localOnly: true,
+        ),
+      );
+      return savedPath != null;
+    }
+    await Printing.sharePdf(bytes: bytes, filename: fileName);
+    return true;
   }
 
   static String _date(DateTime dt) =>
