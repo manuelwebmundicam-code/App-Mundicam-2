@@ -2,6 +2,7 @@
 // Sustituye el archivo completo por este contenido.
 
 import 'package:mundicam/core/cache/category_first_page_preloader.dart';
+import 'package:mundicam/core/analytics/mundicam_analytics_service.dart';
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:cached_network_image/cached_network_image.dart';
@@ -25,6 +26,7 @@ import 'package:mundicam/features/catalog/presentation/providers/category_provid
 import 'package:mundicam/features/catalog/presentation/providers/filter_provider.dart';
 import 'package:mundicam/features/catalog/presentation/providers/products_paginated_provider.dart';
 import 'package:mundicam/features/catalog/presentation/widgets/filtro_selector.dart';
+import 'package:mundicam/features/catalog/presentation/widgets/product_short_description_bullets.dart';
 import 'package:mundicam/shared/theme/app_theme.dart';
 
 final _canViewStockDetailsProvider = FutureProvider<bool>((ref) async {
@@ -248,6 +250,11 @@ class _ProductosPorCategoriaScreenState
   @override
   void initState() {
     super.initState();
+    // Solo ID técnico de categoría, sin nombres escritos ni datos de cliente.
+    // El método envía telemetría QA cuando la app se compila en modo debug.
+    unawaited(MundicamAnalyticsService.instance.screenView(
+      'category_${widget.categoryId}',
+    ));
     CategoryFirstPagePreloader.beginForegroundCatalogView();
     _activeCatalogCategoryId = widget.categoryId;
     _activeCatalogCategoryName = widget.categoryName;
@@ -4014,7 +4021,6 @@ class ProductTile extends ConsumerStatefulWidget {
 class _ProductTileState extends ConsumerState<ProductTile> {
   int cantidad = 1;
   bool _isAddingToQuote = false;
-  bool _descripcionExpandida = false;
 
   double _precioDouble(Product p) {
     return double.tryParse(p.price.replaceAll(',', '.').trim()) ?? 0;
@@ -4039,9 +4045,8 @@ class _ProductTileState extends ConsumerState<ProductTile> {
     final short = _limpiarDescripcionTarjeta(product.shortDescription);
     if (short.isNotEmpty) return short;
 
-    final long = _limpiarDescripcionTarjeta(product.description);
-    if (long.isNotEmpty) return long;
-
+    // En el listado solo se muestra la descripción CORTA de WooCommerce.
+    // La descripción larga pertenece a «Ficha técnica detallada».
     return '';
   }
 
@@ -4104,8 +4109,7 @@ class _ProductTileState extends ConsumerState<ProductTile> {
             .replaceAll(RegExp(r'\s+'), ' ')
             .trim())
         .where((line) => line.isNotEmpty)
-        .map((line) => RegExp(r'[.!?;:]$').hasMatch(line) ? line : '$line.')
-        // Una característica por línea: no volver a pegarlas en un párrafo.
+        // Respetar la puntuación original de la web.
         .join('\n')
         .trim();
   }
@@ -4251,72 +4255,7 @@ class _ProductTileState extends ConsumerState<ProductTile> {
                           ],
                           if (descripcionTarjeta.isNotEmpty) ...[
                             const SizedBox(height: 7),
-                            LayoutBuilder(
-                              builder: (context, constraints) {
-                                const descriptionStyle = TextStyle(
-                                  fontSize: 11.4,
-                                  color: Color(0xFF6B7280),
-                                  height: 1.4,
-                                  fontWeight: FontWeight.w500,
-                                );
-
-                                final textPainter = TextPainter(
-                                  text: TextSpan(
-                                    text: descripcionTarjeta,
-                                    style: descriptionStyle,
-                                  ),
-                                  maxLines: 2,
-                                  textDirection: Directionality.of(context),
-                                )..layout(maxWidth: constraints.maxWidth);
-
-                                final necesitaVerMas =
-                                    textPainter.didExceedMaxLines;
-
-                                return Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      descripcionTarjeta,
-                                      maxLines: _descripcionExpandida
-                                          ? null
-                                          : 2,
-                                      overflow: _descripcionExpandida
-                                          ? TextOverflow.visible
-                                          : TextOverflow.ellipsis,
-                                      style: descriptionStyle,
-                                    ),
-                                    if (necesitaVerMas ||
-                                        _descripcionExpandida) ...[
-                                      const SizedBox(height: 2),
-                                      GestureDetector(
-                                        behavior: HitTestBehavior.opaque,
-                                        onTap: () {
-                                          setState(() {
-                                            _descripcionExpandida =
-                                                !_descripcionExpandida;
-                                          });
-                                        },
-                                        child: Padding(
-                                          padding: const EdgeInsets.symmetric(
-                                            vertical: 2,
-                                          ),
-                                          child: Text(
-                                            _descripcionExpandida
-                                                ? 'Ver menos'
-                                                : 'Ver más',
-                                            style: const TextStyle(
-                                              fontSize: 10.5,
-                                              fontWeight: FontWeight.w800,
-                                              color: AppColors.primary,
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ],
-                                );
-                              },
-                            ),
+                            ProductShortDescriptionBullets(text: widget.p.shortDescription, productId: widget.p.id),
                           ],
                           const SizedBox(height: 10),
                           LayoutBuilder(

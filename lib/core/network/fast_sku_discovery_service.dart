@@ -30,10 +30,11 @@ class FastSkuDiscoveryService {
     defaultValue: false,
   );
 
-  /// Opt-in para nombres y fabricantes; sin alterar el buscador comercial.
+  /// Vista previa pública para nombres y fabricantes; permite desactivación
+  /// explícita en compilación sin alterar el buscador comercial.
   static const bool catalogEnabled = bool.fromEnvironment(
     'MUNDICAM_FAST_CATALOG_ENABLED',
-    defaultValue: false,
+    defaultValue: true,
   );
 
   static const String endpoint = String.fromEnvironment(
@@ -205,11 +206,13 @@ class FastSkuSuggestion {
     required this.id,
     required this.sku,
     required this.name,
+    this.imageUrl = '',
   });
 
   final int id;
   final String sku;
   final String name;
+  final String imageUrl;
 
   static FastSkuSuggestion? tryParse(Map<dynamic, dynamic> raw) {
     final id = raw['id'];
@@ -225,6 +228,14 @@ class FastSkuSuggestion {
         name.length > 500) {
       return null;
     }
-    return FastSkuSuggestion(id: id, sku: sku, name: name);
+    final rawImage = raw['image_url'];
+    final uri = rawImage is String && rawImage.length <= 2048
+        ? Uri.tryParse(rawImage)
+        : null;
+    final imageUrl = uri != null && uri.scheme == 'https' &&
+            uri.host.isNotEmpty && uri.userInfo.isEmpty
+        ? rawImage as String
+        : '';
+    return FastSkuSuggestion(id: id, sku: sku, name: name, imageUrl: imageUrl);
   }
 }

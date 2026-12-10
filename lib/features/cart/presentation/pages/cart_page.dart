@@ -7,7 +7,6 @@ import 'package:mundicam/core/analytics/mundicam_analytics_service.dart';
 import 'package:mundicam/shared/theme/app_theme.dart';
 import 'package:mundicam/features/cart/presentation/providers/cart_provider.dart';
 import 'package:mundicam/core/network/api_service.dart';
-import 'package:mundicam/features/catalog/presentation/widgets/cross_sell_widgets.dart';
 import 'package:mundicam/features/checkout/presentation/pages/checkout_page.dart';
 import 'package:mundicam/features/quotes/data/models/local_quote_model.dart';
 import 'package:mundicam/features/quotes/presentation/providers/local_quote_provider.dart';
@@ -35,7 +34,7 @@ final _cartOfficialPreviewProvider =
   },
 );
 
-class CartPage extends ConsumerWidget {
+class CartPage extends ConsumerStatefulWidget {
   final VoidCallback? onGoHome;
   final VoidCallback? onGoBack;
   final VoidCallback? onGoQuotes;
@@ -47,13 +46,20 @@ class CartPage extends ConsumerWidget {
     this.onGoQuotes,
   });
 
+  @override
+  ConsumerState<CartPage> createState() => _CartPageState();
+}
+
+class _CartPageState extends ConsumerState<CartPage> {
+  bool _checkoutExpanded = false;
+
   void _handleBack(BuildContext context) {
-    if (onGoBack != null) {
-      onGoBack!();
+    if (widget.onGoBack != null) {
+      widget.onGoBack!();
       return;
     }
-    if (onGoHome != null) {
-      onGoHome!();
+    if (widget.onGoHome != null) {
+      widget.onGoHome!();
       return;
     }
     final navigator = Navigator.of(context);
@@ -63,8 +69,8 @@ class CartPage extends ConsumerWidget {
   }
 
   void _goToHome(BuildContext context) {
-    if (onGoHome != null) {
-      onGoHome!();
+    if (widget.onGoHome != null) {
+      widget.onGoHome!();
       return;
     }
     final navigator = Navigator.of(context);
@@ -174,8 +180,8 @@ class CartPage extends ConsumerWidget {
       ),
     );
 
-    if (onGoQuotes != null) {
-      onGoQuotes!();
+    if (widget.onGoQuotes != null) {
+      widget.onGoQuotes!();
     } else {
       _handleBack(context);
     }
@@ -183,119 +189,44 @@ class CartPage extends ConsumerWidget {
 
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     MundicamAnalyticsService.instance
         .trackScreenViewForRoute(context, 'cart');
     final cartItems = ref.watch(cartProvider);
-    final totalUnits = cartItems.fold<int>(
-      0,
-          (sum, item) => sum + item.quantity,
-    );
 
     return Scaffold(
       backgroundColor: const Color(0xFFF8F9FB),
       appBar: ProfessionalPageAppBar(
         title: 'MI CESTA',
         subtitle: '',
-        icon: Icons.shopping_cart_outlined,
         onBack: () => _handleBack(context),
       ),
       body: cartItems.isEmpty
           ? _buildEmptyCart(context)
           : Column(
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-            child: Container(
-              padding: const EdgeInsets.symmetric(
-                horizontal: 16,
-                vertical: 14,
-              ),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(22),
-                border: Border.all(color: const Color(0xFFE8E8E8)),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withOpacity(0.03),
-                    blurRadius: 10,
-                    offset: const Offset(0, 4),
-                  ),
-                ],
-              ),
-              child: Row(
-                children: [
-                  Container(
-                    width: 46,
-                    height: 46,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFF9EEEE),
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: const Icon(
-                      Icons.shopping_cart_outlined,
-                      color: AppColors.primary,
-                      size: 22,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      cartItems.length == 1
-                          ? '1 producto'
-                          : '${cartItems.length} productos',
-                      style: const TextStyle(
-                        fontFamily: 'Oswald',
-                        fontSize: 18,
-                        fontWeight: FontWeight.w700,
-                        color: AppColors.textPrimary,
-                      ),
-                    ),
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 7,
-                    ),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFF1F3F6),
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text(
-                      '$totalUnits uds.',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: Color(0xFF6C778A),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
           Expanded(
-            child: ListView.builder(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+            child: CustomScrollView(
               physics: const BouncingScrollPhysics(),
-              itemCount: cartItems.length + 1,
-              itemBuilder: (context, index) {
-                if (index == cartItems.length) {
-                  return CartCrossSellSection(
-                    key: const ValueKey('mundicam-cart-cross-sells'),
-                    cartItems: cartItems.where((item) => !item.isFreeGift).toList(),
-                    disabled: ref.read(cartProvider.notifier).hasQuoteSource,
-                  );
-                }
-
-                final item = cartItems[index];
-                final price = item.isFreeGift
-                    ? 0.0
-                    : (double.tryParse(
-                          item.product.price.replaceAll(',', '.'),
-                        ) ?? 0.0);
-                return _buildProductItem(ref, item, price);
-              },
+              slivers: [
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                  sliver: SliverList(
+                    delegate: SliverChildBuilderDelegate(
+                      (context, index) {
+                        final item = cartItems[index];
+                        final price = item.isFreeGift
+                            ? 0.0
+                            : (double.tryParse(
+                                  item.product.price.replaceAll(',', '.'),
+                                ) ?? 0.0);
+                        return _buildProductItem(ref, item, price);
+                      },
+                      childCount: cartItems.length,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
           _buildCheckoutSection(ref, context),
@@ -577,7 +508,7 @@ class CartPage extends ConsumerWidget {
     final total = usingOfficialTotal ? officialTotal : (subtotal + iva);
 
     return Container(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 18),
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
       decoration: const BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
@@ -594,45 +525,57 @@ class CartPage extends ConsumerWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            _summaryRow(
-              'Base imponible',
-              '${officialSubtotal.toStringAsFixed(2)} €',
-            ),
-            const SizedBox(height: 10),
-            _summaryRow(
-              usingOfficialTotal ? 'IVA' : 'IVA estimado (21%)',
-              '${iva.toStringAsFixed(2)} €',
-            ),
-            Container(
-              margin: const EdgeInsets.symmetric(vertical: 16),
-              height: 1,
-              color: const Color(0xFFE8E8E8),
-            ),
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    usingOfficialTotal ? 'TOTAL' : 'TOTAL ESTIMADO',
-                    style: TextStyle(
-                      fontFamily: 'Oswald',
-                      fontSize: 18,
-                      fontWeight: FontWeight.w800,
-                      color: AppColors.textPrimary,
+            if (_checkoutExpanded) ...[
+              _summaryRow(
+                'Base imponible',
+                '${officialSubtotal.toStringAsFixed(2)} €',
+              ),
+              const SizedBox(height: 10),
+              _summaryRow(
+                usingOfficialTotal ? 'IVA' : 'IVA estimado (21%)',
+                '${iva.toStringAsFixed(2)} €',
+              ),
+              Container(
+                margin: const EdgeInsets.symmetric(vertical: 16),
+                height: 1,
+                color: const Color(0xFFE8E8E8),
+              ),
+            ],
+            InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: () => setState(() => _checkoutExpanded = !_checkoutExpanded),
+              child: Row(
+                children: [
+                  Icon(
+                    _checkoutExpanded ? Icons.expand_more : Icons.expand_less,
+                    color: AppColors.primary,
+                    semanticLabel: _checkoutExpanded ? 'Plegar resumen' : 'Desplegar resumen',
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      usingOfficialTotal ? 'TOTAL' : 'TOTAL ESTIMADO',
+                      style: TextStyle(
+                        fontFamily: 'Oswald',
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                        color: AppColors.textPrimary,
+                      ),
                     ),
                   ),
-                ),
-                Text(
-                  '${total.toStringAsFixed(2)} €',
-                  style: const TextStyle(
-                    fontFamily: 'Oswald',
-                    fontSize: 22,
-                    fontWeight: FontWeight.w900,
-                    color: AppColors.primary,
+                  Text(
+                    '${total.toStringAsFixed(2)} €',
+                    style: const TextStyle(
+                      fontFamily: 'Oswald',
+                      fontSize: 22,
+                      fontWeight: FontWeight.w900,
+                      color: AppColors.primary,
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-            const SizedBox(height: 18),
+            const SizedBox(height: 8),
             SizedBox(
               width: double.infinity,
               height: 52,
@@ -666,37 +609,39 @@ class CartPage extends ConsumerWidget {
                 ),
               ),
             ),
-            const SizedBox(height: 10),
-            SizedBox(
-              width: double.infinity,
-              height: 48,
-              child: OutlinedButton.icon(
-                onPressed: !cartItems.any((item) => !item.isFreeGift)
-                    ? null
-                    : () => _cancelarPedidoYVolverAPresupuesto(
-                          context,
-                          ref,
-                          cartItems,
-                        ),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: AppColors.primary,
-                  side: const BorderSide(color: AppColors.primary, width: 1.2),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
+            if (_checkoutExpanded) ...[
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                height: 48,
+                child: OutlinedButton.icon(
+                  onPressed: !cartItems.any((item) => !item.isFreeGift)
+                      ? null
+                      : () => _cancelarPedidoYVolverAPresupuesto(
+                            context,
+                            ref,
+                            cartItems,
+                          ),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.primary,
+                    side: const BorderSide(color: AppColors.primary, width: 1.2),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                    ),
                   ),
-                ),
-                icon: const Icon(Icons.undo_rounded, size: 20),
-                label: const Text(
-                  'CANCELAR Y VOLVER A PRESUPUESTOS',
-                  style: TextStyle(
-                    fontFamily: 'Oswald',
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 0.2,
+                  icon: const Icon(Icons.undo_rounded, size: 20),
+                  label: const Text(
+                    'CANCELAR Y VOLVER A PRESUPUESTOS',
+                    style: TextStyle(
+                      fontFamily: 'Oswald',
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.2,
+                    ),
                   ),
                 ),
               ),
-            ),
+            ],
           ],
         ),
       ),

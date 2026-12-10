@@ -1,3 +1,4 @@
+import 'package:mundicam/core/search/keyword_family.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -49,6 +50,9 @@ class _SearchBarWidgetState extends State<SearchBarWidget> {
   List<CategoryModel>? _allSuggestionCategoriesCache;
   DateTime? _allSuggestionCategoriesCachedAt;
   String _lastSuccessfulSuggestionQuery = '';
+  String _lastObservedText = '';
+  String? _scheduledQuery;
+  bool _suggestionsDismissed = false;
 
   @override
   void initState() {
@@ -58,8 +62,14 @@ class _SearchBarWidgetState extends State<SearchBarWidget> {
 
   void _onTextChanged() {
     if (!mounted) return;
-    setState(() {});
-    _scheduleSuggestions(_controller.text);
+    final text = _controller.text;
+    // Selection/composing notifications alone must not restart the debounce.
+    if (text == _lastObservedText) return;
+    _lastObservedText = text;
+    setState(() {
+      _suggestionsDismissed = false;
+    });
+    _scheduleSuggestions(text);
   }
 
   @override
@@ -71,7 +81,7 @@ class _SearchBarWidgetState extends State<SearchBarWidget> {
   }
 
   void _buscar(String value) {
-    final query = value.trim().replaceAll(RegExp(r'\s+'), ' ');
+    final query = KeywordFamily.canonical(value.trim().replaceAll(RegExp(r'\s+'), ' '));
     if (query.isEmpty) return;
 
     _hideSuggestions();
@@ -90,10 +100,12 @@ class _SearchBarWidgetState extends State<SearchBarWidget> {
   }
 
   void _scheduleSuggestions(String value) {
+    final query = KeywordFamily.canonical(value);
+    // Singular/plural aliases and whitespace may resolve to the same query.
+    if (_scheduledQuery == query) return;
+    _scheduledQuery = query;
     _suggestionsDebounce?.cancel();
-    _suggestionsToken++; // Invalida peticiones anteriores al teclear.
-
-    final query = value.trim().replaceAll(RegExp(r'\s+'), ' ');
+    final token = ++_suggestionsToken; // Captured before starting the timer.
     if (!_shouldShowSuggestionsForQuery(query)) {
       if (_categorySuggestions.isNotEmpty ||
           _productSuggestions.isNotEmpty ||
@@ -113,8 +125,13 @@ class _SearchBarWidgetState extends State<SearchBarWidget> {
     setState(() {
       _loadingSuggestions = true;
       _fastSkuSuggestions = const <FastSkuSuggestion>[];
-      // Mantenemos las sugerencias anteriores unos milisegundos mientras entra la
-      // nueva búsqueda para evitar parpadeos y pantallas vacías.
+      // Preserve only previously verified products that also match the new text.
+      // An unrelated previous result must not block the public preview.
+      _productSuggestions = _isExtensionOfSuccessfulSuggestionQuery(query)
+          ? _rankAndFilterProducts(_productSuggestions, query)
+          : const <Product>[];
+      if (_productSuggestions.isEmpty) _lastSuccessfulSuggestionQuery = '';
+      _categorySuggestions = const <CategoryModel>[];
     });
 
     final delay = _looksLikeSku(query)
@@ -122,8 +139,7 @@ class _SearchBarWidgetState extends State<SearchBarWidget> {
         : const Duration(milliseconds: 380);
 
     _suggestionsDebounce = Timer(delay, () async {
-      final token = _suggestionsToken;
-      if (!mounted) return;
+      if (!mounted || token != _suggestionsToken) return;
       if (_fastSkuDiscovery.isEnabled &&
           FastSkuDiscoveryService.isSkuPrefix(query)) {
         // Si el VPS resuelve el prefijo de SKU, no duplicamos la búsqueda
@@ -162,15 +178,12 @@ class _SearchBarWidgetState extends State<SearchBarWidget> {
       }
 
       try {
-        final Future<List<Product>> commercial = widget.suggestionLoader != null
-            ? widget.suggestionLoader!(query)
-            : _fetchSuggestionProducts(ApiService(), query);
-        final products = await commercial
-            .timeout(
-              const Duration(seconds: 4),
-              onTimeout: () => const <Product>[],
-            )
-            .catchError((_) => const <Product>[]);
+        final products = widget.suggestionLoader != null
+            ? await widget.suggestionLoader!(query).timeout(
+                const Duration(seconds: 4),
+                onTimeout: () => const <Product>[],
+              )
+            : await _fetchSuggestionProducts(ApiService(), query, token);
 
         if (!mounted || token != _suggestionsToken) return;
 
@@ -234,19 +247,30 @@ class _SearchBarWidgetState extends State<SearchBarWidget> {
   Future<List<Product>> _fetchSuggestionProducts(
     ApiService api,
     String query,
+    int token,
   ) async {
-    final cleanQuery = query.trim().replaceAll(RegExp(r'\s+'), ' ');
+    final cleanQuery = KeywordFamily.canonical(query);
     if (!_shouldShowSuggestionsForQuery(cleanQuery)) {
       return const <Product>[];
     }
 
     final limit = _looksLikeSku(cleanQuery) ? 8 : 10;
 
+    Future<List<Product>> load(String term) async {
+      if (!mounted || token != _suggestionsToken) return const <Product>[];
+      try {
+        return await api.buscarProductosPredictivo(term, limit: limit).timeout(
+          const Duration(seconds: 4),
+          onTimeout: () => const <Product>[],
+        );
+      } catch (_) {
+        return const <Product>[];
+      }
+    }
+
     try {
-      final direct = await api.buscarProductosPredictivo(
-        cleanQuery,
-        limit: limit,
-      );
+      final direct = await load(cleanQuery);
+      if (!mounted || token != _suggestionsToken) return const <Product>[];
       final ranked = _rankAndFilterProducts(direct, cleanQuery);
       if (ranked.isNotEmpty || _looksLikeSku(cleanQuery)) {
         return ranked;
@@ -260,10 +284,8 @@ class _SearchBarWidgetState extends State<SearchBarWidget> {
         return const <Product>[];
       }
 
-      final fallbackProducts = await api.buscarProductosPredictivo(
-        fallback,
-        limit: limit,
-      );
+      final fallbackProducts = await load(fallback);
+      if (!mounted || token != _suggestionsToken) return const <Product>[];
       final fallbackRanked = _rankAndFilterProducts(
         fallbackProducts,
         cleanQuery,
@@ -279,7 +301,7 @@ class _SearchBarWidgetState extends State<SearchBarWidget> {
     ApiService api,
     String query,
   ) async {
-    final cleanQuery = query.trim().replaceAll(RegExp(r'\s+'), ' ');
+    final cleanQuery = KeywordFamily.canonical(query);
     if (!_shouldShowSuggestionsForQuery(cleanQuery))
       return const <CategoryModel>[];
 
@@ -401,6 +423,8 @@ class _SearchBarWidgetState extends State<SearchBarWidget> {
         .toList();
 
     scored.sort((a, b) {
+      final familyOrder = KeywordFamily.tier(b.product.name, b.product.sku, query).compareTo(KeywordFamily.tier(a.product.name, a.product.sku, query));
+      if (familyOrder != 0) return familyOrder;
       final byScore = b.score.compareTo(a.score);
       if (byScore != 0) return byScore;
       return a.product.name.compareTo(b.product.name);
@@ -490,9 +514,12 @@ class _SearchBarWidgetState extends State<SearchBarWidget> {
     // Senior rule: las sugerencias generales deben ser precisas. No mostramos
     // productos que solo coinciden con una marca si falta la intención principal
     // de la búsqueda. Ejemplo: "camara ajax" no debe mostrar kits de alarma AJAX.
-    if (!_productMatchesStrictQuery(fullText, query)) return 0;
+    final primaryFamily = KeywordFamily.family(query).isNotEmpty &&
+        !RegExp(r'\s').hasMatch(query.trim()) &&
+        KeywordFamily.tier(product.name, product.sku, query) >= 2;
+    if (!primaryFamily && !_productMatchesStrictQuery(fullText, query)) return 0;
 
-    var score = 0;
+    var score = primaryFamily ? 1 : 0;
     if (sku.isNotEmpty && sku == q) score += 1400;
     if (sku.isNotEmpty && sku.contains(q)) score += 900;
     if (name == q) score += 800;
@@ -838,15 +865,11 @@ class _SearchBarWidgetState extends State<SearchBarWidget> {
   }
 
   void _hideSuggestions() {
+    _scheduledQuery = null;
     _suggestionsDebounce?.cancel();
     _suggestionsToken++;
-    if (_categorySuggestions.isEmpty &&
-        _productSuggestions.isEmpty &&
-        _fastSkuSuggestions.isEmpty &&
-        !_loadingSuggestions) {
-      return;
-    }
     setState(() {
+      _suggestionsDismissed = true;
       _categorySuggestions = const <CategoryModel>[];
       _productSuggestions = const <Product>[];
       _fastSkuSuggestions = const <FastSkuSuggestion>[];
@@ -994,7 +1017,8 @@ class _SearchBarWidgetState extends State<SearchBarWidget> {
   Widget build(BuildContext context) {
     final hasText = _controller.text.trim().isNotEmpty;
     final query = _controller.text.trim();
-    final showSuggestions = _shouldShowSuggestionsForQuery(query);
+    final showSuggestions = !_suggestionsDismissed &&
+        _shouldShowSuggestionsForQuery(KeywordFamily.canonical(query));
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -1073,6 +1097,7 @@ class _SearchBarWidgetState extends State<SearchBarWidget> {
               ),
             ),
           ),
+          if (!_suggestionsDismissed)
           AnimatedSwitcher(
             duration: const Duration(milliseconds: 180),
             child: showSuggestions
@@ -1201,15 +1226,26 @@ class _HomeSearchSuggestionsPanel extends StatelessWidget {
                   ),
                 if (products.isEmpty && fastSkuSuggestions.isNotEmpty) ...[
                   _SuggestionsTitle(
-                    isSkuQuery
-                        ? 'REFERENCIAS RÁPIDAS · sin precios'
-                        : 'COINCIDENCIAS RÁPIDAS · sin precios',
+                    'PRODUCTOS ENCONTRADOS',
                   ),
                   for (final preview in fastSkuSuggestions.take(4))
                     Material(
                       color: Colors.transparent,
                       child: ListTile(
                         dense: true,
+                        leading: SizedBox(
+                          width: 44,
+                          height: 44,
+                          child: preview.imageUrl.isEmpty
+                              ? const Icon(Icons.image_outlined, size: 22)
+                              : CachedNetworkImage(
+                                  imageUrl: preview.imageUrl,
+                                  fit: BoxFit.contain,
+                                  memCacheWidth: 132,
+                                  placeholder: (_, __) => const Icon(Icons.image_outlined, size: 22),
+                                  errorWidget: (_, __, ___) => const Icon(Icons.image_outlined, size: 22),
+                                ),
+                        ),
                         title: Text(
                           preview.name,
                           maxLines: 2,
@@ -1229,7 +1265,7 @@ class _HomeSearchSuggestionsPanel extends StatelessWidget {
                 ],
                 if (products.isNotEmpty) ...[
                   _SuggestionsTitle(
-                    isSkuQuery ? 'PRODUCTO' : 'PRODUCTOS RELACIONADOS',
+                    'PRODUCTOS ENCONTRADOS',
                   ),
                   for (final product in products.take(isSkuQuery ? 1 : 6))
                     _ProductSuggestionTile(

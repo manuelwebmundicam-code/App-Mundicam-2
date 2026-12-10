@@ -39,6 +39,7 @@ class _MainScreenState extends ConsumerState<MainScreen>
   bool _loadBadges = false;
   bool _showingOrderNotificationDialog = false;
   bool _didLogFirstBuild = false;
+  bool _keyboardVisible = false;
   StreamSubscription<MundiCamOrderNotification>? _orderNotificationSub;
 
   final Set<String> _confirmedQuoteIds = <String>{};
@@ -264,6 +265,15 @@ class _MainScreenState extends ConsumerState<MainScreen>
   }
 
   @override
+  void didChangeMetrics() {
+    if (!mounted) return;
+    final visible = View.of(context).viewInsets.bottom > 0;
+    if (visible != _keyboardVisible) {
+      setState(() => _keyboardVisible = visible);
+    }
+  }
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && _selectedIndex == 4) {
       unawaited(ref.read(cartProvider.notifier).syncFromRemoteCart());
@@ -468,6 +478,10 @@ class _MainScreenState extends ConsumerState<MainScreen>
       });
     }
 
+    final keyboardVisible = _keyboardVisible ||
+        View.of(context).viewInsets.bottom > 0 ||
+        MediaQuery.viewInsetsOf(context).bottom > 0;
+
     final int cartItemCount = _loadBadges ? ref.watch(cartBadgeProvider) : 0;
     final int orderCount = _loadBadges ? ref.watch(newOrderBadgeProvider) : 0;
     final int rawQuoteCount = _loadBadges ? ref.watch(quoteBadgeProvider) : 0;
@@ -542,7 +556,11 @@ class _MainScreenState extends ConsumerState<MainScreen>
             ),
           ],
         ),
-        bottomNavigationBar: SafeArea(
+        // The nested page handles keyboard insets. Do not leave a second
+        // navigation strip above the system keyboard.
+        bottomNavigationBar: keyboardVisible
+            ? null
+            : SafeArea(
           top: false,
           minimum: EdgeInsets.zero,
           child: Container(

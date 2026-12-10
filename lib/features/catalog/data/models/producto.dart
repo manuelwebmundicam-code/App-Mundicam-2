@@ -306,6 +306,9 @@ class Product {
     final percent = 100 * (regular - priceValue) / regular;
     if (!percent.isFinite || percent <= 0.01) return null;
     final rounded = percent.round();
+    // Un descuento real inferior al 0,5 % se redondeaba a «-0%».
+    // Solo las promociones B2B verificadas llegan hasta aquí.
+    if (rounded == 0) return 'Promo';
     final label = (percent - rounded).abs() < 0.06
         ? rounded.toString()
         : percent.toStringAsFixed(1).replaceAll('.', ',');
@@ -399,7 +402,14 @@ class Product {
     // DESCRIPCIONES
     // =========================
 
-    final rawShort = json['short_description']?.toString() ?? '';
+    // El API MundiCam anterior eliminaba <li> con wp_strip_all_tags(),
+    // pegando los puntos sin separadores. La nueva clave, optativa,
+    // conserva el HTML saneado de la descripción corta de WooCommerce.
+    // No afecta a las tarifas ni a las demás claves de producto.
+    final preservedShort = json['short_description_html']?.toString() ?? '';
+    final rawShort = preservedShort.trim().isNotEmpty
+        ? preservedShort
+        : (json['short_description']?.toString() ?? '');
     final rawLong = json['description']?.toString() ?? '';
 
     final cleanShort = _cleanHtml(rawShort);

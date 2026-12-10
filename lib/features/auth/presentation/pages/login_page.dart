@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:http/http.dart' as http;
@@ -119,7 +120,7 @@ class _LoginPageState extends State<LoginPage> {
 
       User? currentUser;
       try {
-        currentUser = FirebaseAuth.instance.currentUser;
+        if (Firebase.apps.isNotEmpty) currentUser = FirebaseAuth.instance.currentUser;
       } catch (e) {
         if (kDebugMode) debugPrint('⚠️ FirebaseAuth no disponible en login: $e');
       }
@@ -418,12 +419,12 @@ class _LoginPageState extends State<LoginPage> {
       try {
         final response = await http.post(
           uri,
-          headers: const {
+          headers: {
             'Accept': 'application/json',
             'Content-Type': 'application/json; charset=utf-8',
             'Cache-Control': 'no-store, no-cache, must-revalidate',
             'Pragma': 'no-cache',
-            'User-Agent': 'MundiCam-App-Flutter/1.7.6',
+            'User-Agent': 'MundiCam-App-Flutter/${analyticsContext['app_version'] ?? 'unknown'}',
           },
           body: jsonEncode({
             'email': email,

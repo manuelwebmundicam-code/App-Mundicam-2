@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:mundicam/core/cache/product_cache_service.dart';
+import 'package:mundicam/core/analytics/mundicam_analytics_service.dart';
 import 'package:mundicam/core/network/api_service.dart';
 import 'package:mundicam/features/catalog/data/models/producto.dart';
 import 'package:mundicam/features/catalog/presentation/providers/filter_provider.dart';
@@ -350,6 +351,8 @@ class ProductsPaginatedNotifier extends StateNotifier<List<Product>> {
     );
 
     final watch = Stopwatch()..start();
+    final wasCached = !forceRefresh && ProductCacheService().getMemory<CatalogProductsResult>(cacheKey) != null;
+    var timingOutcome = 'ok';
     try {
       return await ProductCacheService().getOrLoadMemory<CatalogProductsResult>(
         cacheKey,
@@ -377,8 +380,13 @@ class ProductsPaginatedNotifier extends StateNotifier<List<Product>> {
         return result;
         },
       );
+    } catch (_) {
+      timingOutcome = 'error';
+      rethrow;
     } finally {
       watch.stop();
+      MundicamAnalyticsService.instance.recordPerformance(wasCached ? 'catalog_cached' : 'catalog_list',
+        watch.elapsedMilliseconds, outcome: timingOutcome);
       if (kDebugMode) {
         debugPrint(
           'MUNDICAM_CATEGORY_TIMING category=$categoryId '

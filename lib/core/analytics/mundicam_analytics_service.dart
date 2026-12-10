@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:mundicam/core/config/mundicam_debug_vps.dart';
 import 'package:flutter/widgets.dart';
 import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
@@ -21,18 +22,14 @@ class MundicamAnalyticsService {
 
   static const String _endpoint =
       'https://www.mundicam.com/wp-json/mundicam-analytics/v1/event';
+  static const String _observatoryEndpoint =
+      'https://www.mundicam.com/wp-json/mundicam-observatorio/v1/event';
   static const String _installationIdKey =
       'mundicam_analytics_installation_id';
   static const String _firstOpenSentKey =
       'mundicam_analytics_first_open_sent';
   static const String _appTokenKey = 'mundicam_app_token';
   static const String _cartTokenKey = 'mundicam_wp_cart_token';
-
-  /// Lee la versión instalada; --dart-define solo como respaldo técnico.
-  static const String _appVersionOverride = String.fromEnvironment(
-    'MUNDICAM_APP_VERSION',
-    defaultValue: '',
-  );
 
   static const Duration _requestTimeout = Duration(seconds: 4);
   static const Duration _foregroundSessionGap = Duration(minutes: 30);
@@ -43,6 +40,7 @@ class MundicamAnalyticsService {
   final Map<String, DateTime> _recentEvents = <String, DateTime>{};
 
   String? _installationId;
+  Future<String>? _installationIdFuture;
   String _sessionId = '';
   int _eventSequence = 0;
   DateTime? _backgroundedAt;
@@ -50,29 +48,99 @@ class MundicamAnalyticsService {
   bool _isForeground = true;
   Timer? _heartbeatTimer;
   Future<String>? _appVersionFuture;
+  static const Set<String> _performanceOperations = <String>{
+    'first_frame','catalog_list','catalog_cached','products_api','search_api',
+    'context_search','filters_api','session_me','product_detail','related_api',
+  };
+  static const Set<String> _performanceOutcomes = <String>{'ok','error','timeout'};
+  final List<DateTime> _performanceBudget = <DateTime>[];
+  final Map<String, DateTime> _performanceLast = <String, DateTime>{};
+
+  // Muestras limitadas, sin SKU, URLs, parámetros, tokens o textos de error.
+  void recordPerformance(String operation, int durationMs, {
+    String outcome = 'ok', int? httpStatus,
+  }) {
+    if (!_bootstrapped || MundicamDebugVps.enabled || !_isForeground ||
+        durationMs < 0 || durationMs > 120000 ||
+        !_performanceOperations.contains(operation) ||
+        !_performanceOutcomes.contains(outcome)) return;
+    final now = DateTime.now();
+    _performanceBudget.removeWhere((t) => now.difference(t) >= const Duration(minutes: 1));
+    final last = _performanceLast[operation];
+    if (_performanceBudget.length >= 6 || (last != null && now.difference(last) < const Duration(seconds: 10))) return;
+    _performanceBudget.add(now);
+    _performanceLast[operation] = now;
+    unawaited(track(eventName: 'performance_sample', metadata: <String, dynamic>{
+      'operation': operation, 'duration_ms': durationMs, 'outcome': outcome,
+      if (httpStatus != null && httpStatus >= 100 && httpStatus <= 599) 'http_status': httpStatus,
+    }));
+  }
+
+  /// Click on a real campaign, not an impression or a purchase attribution.
+  void recordPromotionClick(int promotionId) {
+    if (MundicamDebugVps.enabled || !_isForeground ||
+        promotionId <= 0 || promotionId >= 2000000000) return;
+    unawaited(track(eventName: 'promotion_click', objectId: promotionId,
+      metadata: <String, dynamic>{'promotion_id': promotionId},
+      dedupeKey: 'promotion_click:$promotionId',
+      dedupeWindow: const Duration(seconds: 2),
+    ));
+  }
 
   Future<String> _resolvedAppVersion() {
-    return _appVersionFuture ??= PackageInfo.fromPlatform().then(
-      (info) => '${info.version}+${info.buildNumber}',
-      onError: (Object error) =>
-          _appVersionOverride.isNotEmpty ? _appVersionOverride : 'unknown',
-    );
+    final pending = _appVersionFuture;
+    if (pending != null) return pending;
+    final future = _readInstalledVersion();
+    _appVersionFuture = future;
+    // Retry an unavailable platform version on the next event, never invent it.
+    unawaited(future.then<void>((version) {
+      if (version == 'unknown' && identical(_appVersionFuture, future)) {
+        _appVersionFuture = null;
+      }
+    }));
+    return future;
+  }
+
+  Future<String> _readInstalledVersion() async {
+    try {
+      final info = await PackageInfo.fromPlatform().timeout(
+        const Duration(seconds: 5),
+      );
+      final version = info.version.trim();
+      final build = info.buildNumber.trim();
+      final combined = '$version+$build';
+      if (RegExp(r'^\d+\.\d+\.\d+(?:\.[0-9]+)?\+[A-Za-z0-9.-]+$')
+          .hasMatch(combined) && combined.length <= 29) {
+        return combined;
+      }
+    } catch (_) {
+      // Nunca sustituir una versión desconocida por una versión inventada.
+    }
+    return 'unknown';
+  }
+
+  Future<String> telemetryVersion() async {
+    final version = await _resolvedAppVersion();
+    return kReleaseMode ? version : 'QA-$version';
   }
 
   /// Pulso ligero para contabilizar instalaciones activas, solo en primer plano.
   /// Un fallo de red no afecta al uso de la app ni inicia reintentos agresivos.
   void _startHeartbeat() {
     _heartbeatTimer?.cancel();
-    if (!_isForeground || kDebugMode) return;
+    if (!_isForeground) return; // En debug también se envían pulsos, marcados QA.
     _heartbeatTimer = Timer.periodic(_heartbeatInterval, (_) {
-      unawaited(
-        track(
-          eventName: 'app_heartbeat',
-          dedupeKey: 'app_heartbeat',
-          dedupeWindow: const Duration(minutes: 1),
-        ),
-      );
+      if (_isForeground) _sendHeartbeat();
     });
+  }
+
+  void _sendHeartbeat() {
+    if (!_isForeground || !_bootstrapped) return;
+    unawaited(track(
+      eventName: 'app_heartbeat',
+      dedupeKey: 'app_heartbeat',
+      dedupeWindow: const Duration(minutes: 1),
+    ));
   }
 
   String get platform {
@@ -96,10 +164,14 @@ class MundicamAnalyticsService {
     return _sessionId;
   }
 
-  Future<String> installationId() async {
+  Future<String> installationId() {
     final cached = _installationId?.trim() ?? '';
-    if (cached.isNotEmpty) return cached;
+    if (cached.isNotEmpty) return Future<String>.value(cached);
+    // All simultaneous startup events use the same installation, including first_open.
+    return _installationIdFuture ??= _readInstallationId();
+  }
 
+  Future<String> _readInstallationId() async {
     final generated = 'mc_${_randomHex(32)}';
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -127,7 +199,7 @@ class MundicamAnalyticsService {
       return <String, dynamic>{
         'installation_id': await installationId(),
         'platform': platform,
-        'app_version': await _resolvedAppVersion(),
+        'app_version': await telemetryVersion(),
         'device_model': deviceModel,
         'session_id': sessionId,
       };
@@ -138,7 +210,7 @@ class MundicamAnalyticsService {
       return <String, dynamic>{
         'installation_id': _installationId ?? 'mc_${_randomHex(32)}',
         'platform': platform,
-        'app_version': await _resolvedAppVersion(),
+        'app_version': await telemetryVersion(),
         'device_model': deviceModel,
         'session_id': sessionId,
       };
@@ -176,12 +248,11 @@ class MundicamAnalyticsService {
         }
       }
 
-      await _sendEvent(eventName: 'app_open');
-    } catch (error) {
-      if (kDebugMode) {
-        debugPrint('⚠️ Analítica de apertura no crítica: $error');
-      }
+    } catch (_) {
+      // Un fallo de first_open no debe impedir el registro de app_open.
     }
+    await track(eventName: 'app_open');
+    _sendHeartbeat();
   }
 
   void handleLifecycleState(AppLifecycleState state) {
@@ -201,11 +272,13 @@ class MundicamAnalyticsService {
 
     final backgroundedAt = _backgroundedAt;
     _backgroundedAt = null;
-    if (backgroundedAt == null) return;
+    if (backgroundedAt == null || !_bootstrapped) return;
 
     if (DateTime.now().difference(backgroundedAt) >= _foregroundSessionGap) {
       _sessionId = _newSessionId();
-      unawaited(track(eventName: 'app_open'));
+      unawaited(track(eventName: 'app_open').whenComplete(_sendHeartbeat));
+    } else {
+      _sendHeartbeat();
     }
   }
 
@@ -272,20 +345,29 @@ class MundicamAnalyticsService {
     num? value,
     Map<String, dynamic>? metadata,
   }) async {
-    if (kDebugMode) return false; // No enviar eventos QA a la analítica real.
+    // Los builds debug usan la misma ruta de analítica ya existente, pero
+    // etiquetados con QA- para que el VPS LOS EXCLUYA de clientes reales.
+    // El panel del VPS solo conserva pantallas, SKUs y eventos permitidos.
+    // El texto libre de búsqueda se descarta para builds QA.
     final now = DateTime.now().toUtc();
-    final version = await _resolvedAppVersion();
+    final telemetryVersion = await this.telemetryVersion();
     final prefs = await SharedPreferences.getInstance();
     final appToken = _firstNonEmpty(<String?>[
       prefs.getString(_appTokenKey),
       prefs.getString(_cartTokenKey),
     ]);
 
+    // En QA no enviar consultas escritas: podrían contener datos privados.
+    // La funcionalidad real de búsqueda no cambia; solo su telemetría.
+    final analyticsMetadata = !kReleaseMode && eventName == 'search'
+        ? <String, dynamic>{'results': metadata?['results']}
+        : metadata;
+
     final body = <String, dynamic>{
       'installation_id': await installationId(),
       'event_name': eventName,
       'platform': platform,
-      'app_version': version,
+      'app_version': telemetryVersion,
       'device_model': deviceModel,
       'session_id': sessionId,
       'event_id': _newEventId(eventName, now),
@@ -294,33 +376,75 @@ class MundicamAnalyticsService {
         'object_type': objectType!.trim().toLowerCase(),
       if (objectId != null && objectId > 0) 'object_id': objectId,
       if (value != null) 'value': value,
-      if (metadata != null && metadata.isNotEmpty)
-        'metadata': _sanitizeMetadata(metadata),
+      if (analyticsMetadata != null && analyticsMetadata.isNotEmpty)
+        'metadata': _sanitizeMetadata(analyticsMetadata),
     };
 
     final headers = <String, String>{
       'Accept': 'application/json',
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
-      'User-Agent': 'MundiCam-App-Flutter/$version',
+      'User-Agent': 'MundiCam-App-Flutter/$telemetryVersion',
       if (appToken.isNotEmpty) 'Authorization': 'Bearer $appToken',
     };
 
-    final response = await http
-        .post(
-          Uri.parse(_endpoint),
-          headers: headers,
-          body: jsonEncode(body),
-        )
-        .timeout(_requestTimeout);
-
-    final ok = response.statusCode >= 200 && response.statusCode < 300;
-    if (!ok && kDebugMode) {
-      debugPrint(
-        '⚠️ Analítica HTTP ${response.statusCode} para $eventName',
-      );
+    // The direct receiver needs no account token or device model.
+    final directMetadata = <String, dynamic>{};
+    final rawMeta = analyticsMetadata ?? <String, dynamic>{};
+    if (eventName == 'screen_view' && rawMeta['screen'] is String) {
+      directMetadata['screen'] = rawMeta['screen'];
     }
-    return ok;
+    if (const ['product_view', 'add_to_cart', 'remove_from_cart'].contains(eventName) &&
+        rawMeta['sku'] is String) {
+      directMetadata['sku'] = rawMeta['sku'];
+    }
+    if (eventName == 'search') {
+      if (rawMeta['results'] is int) directMetadata['results'] = rawMeta['results'];
+      // Do not send free-text search terms to the new receiver.
+    }
+    if (eventName == 'performance_sample') {
+      for (final key in const ['operation','duration_ms','outcome','http_status']) {
+        if (rawMeta.containsKey(key)) directMetadata[key] = rawMeta[key];
+      }
+    }
+    if (eventName == 'promotion_click' && objectId != null && objectId > 0) {
+      directMetadata['promotion_id'] = objectId;
+    }
+    final directBody = <String, dynamic>{
+      for (final key in const ['installation_id', 'event_name', 'platform',
+        'app_version', 'session_id', 'event_id', 'occurred_at', 'object_id'])
+        if (body.containsKey(key)) key: body[key],
+      'metadata': directMetadata,
+    };
+    bool directOk = false;
+    try {
+      final response = await http.post(Uri.parse(_observatoryEndpoint),
+        headers: <String, String>{
+          'Accept': 'application/json', 'Content-Type': 'application/json; charset=utf-8',
+        }, body: jsonEncode(directBody)).timeout(_requestTimeout);
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        final reply = jsonDecode(response.body);
+        directOk = reply is Map && reply['success'] == true && reply['accepted'] == true;
+      }
+      if (kDebugMode) debugPrint('Observatorio QA · $eventName · HTTP ${response.statusCode}');
+    } catch (_) {
+      if (kDebugMode) debugPrint('Observatorio QA · $eventName · sin respuesta');
+    }
+    // Keep the original Analytics integration for existing functions. Same event ID
+    // means the WordPress bridge stores at most one copy. Heartbeats use only direct.
+    if (const ['app_heartbeat','performance_sample','promotion_click'].contains(eventName)) return directOk;
+    Future<bool> legacy() async {
+      try {
+        final response = await http.post(Uri.parse(_endpoint), headers: headers,
+          body: jsonEncode(body)).timeout(_requestTimeout);
+        return response.statusCode >= 200 && response.statusCode < 300;
+      } catch (_) { return false; }
+    }
+    if (directOk) {
+      unawaited(legacy().then<void>((_) {}));
+      return true;
+    }
+    return await legacy();
   }
 
   Map<String, dynamic> _sanitizeMetadata(Map<String, dynamic> input) {

@@ -456,22 +456,22 @@ class _CartCrossSellSectionState extends ConsumerState<CartCrossSellSection> {
     final api = ApiService();
     final groups = await Future.wait(
       sourceIds.map(
-        (productId) => api.getCrossSells(productId: productId, limit: 4),
+        (productId) => api.getConfiguredCartCrossSells(productId),
       ),
     );
 
     final unique = <int, Product>{};
-    for (final group in groups) {
-      for (final product in group) {
-        if (product.id <= 0 ||
-            existingIds.contains(product.id) ||
-            !product.canAddToCart) {
-          continue;
-        }
+    // Round-robin across cart lines: avoid filling the carousel with only
+    // the first product's configured accessories.
+    for (var index = 0; index < 6 && unique.length < 6; index++) {
+      for (final group in groups) {
+        if (index >= group.length) continue;
+        final product = group[index];
+        if (product.id <= 0 || existingIds.contains(product.id) ||
+            !product.canAddToCart) continue;
         unique.putIfAbsent(product.id, () => product);
         if (unique.length >= 6) break;
       }
-      if (unique.length >= 6) break;
     }
 
     return unique.values.toList();

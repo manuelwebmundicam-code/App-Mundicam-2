@@ -89,6 +89,7 @@ class _MundicamAnalyticsLifecycleObserver with WidgetsBindingObserver {
 }
 
 Future<void> main() async {
+  final startupWatch = Stopwatch()..start();
   WidgetsFlutterBinding.ensureInitialized();
   if (MundicamDebugVps.enabled) {
     // flutter run -> main.dart real; Debug solo WordPress del VPS.
@@ -181,7 +182,15 @@ Future<void> main() async {
     FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
   }
   runApp(const ProviderScope(child: MyApp()));
-  if (!MundicamDebugVps.enabled) unawaited(_postRunAppBootstrap());
+  if (!MundicamDebugVps.enabled) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      startupWatch.stop();
+      MundicamAnalyticsService.instance.recordPerformance(
+        'first_frame', startupWatch.elapsedMilliseconds,
+      );
+    });
+    unawaited(_postRunAppBootstrap());
+  }
 }
 
 Future<void> _postRunAppBootstrap() async {

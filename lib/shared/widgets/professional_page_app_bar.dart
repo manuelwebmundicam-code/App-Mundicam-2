@@ -10,6 +10,8 @@ class ProfessionalPageAppBar extends StatelessWidget
   final VoidCallback? onRefresh;
   final String backTooltip;
   final String refreshTooltip;
+  final Widget? leadingDetails;
+  final Widget? trailingDetails;
 
   const ProfessionalPageAppBar({
     super.key,
@@ -20,6 +22,8 @@ class ProfessionalPageAppBar extends StatelessWidget
     this.onRefresh,
     this.backTooltip = 'Volver',
     this.refreshTooltip = 'Actualizar',
+    this.leadingDetails,
+    this.trailingDetails,
   });
 
   @override
@@ -66,6 +70,16 @@ class ProfessionalPageAppBar extends StatelessWidget
                       onPressed: onBack,
                       tooltip: backTooltip,
                     ),
+                    if (leadingDetails != null)
+                      Container(
+                        width: 76,
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withOpacity(0.13),
+                          borderRadius: BorderRadius.circular(9),
+                        ),
+                        child: leadingDetails,
+                      ),
                     Expanded(
                       child: Text(
                         title.toUpperCase(),
@@ -82,7 +96,10 @@ class ProfessionalPageAppBar extends StatelessWidget
                         ),
                       ),
                     ),
-                    _CircleButton(
+                    if (trailingDetails != null)
+                      SizedBox(width: 52, height: 48, child: trailingDetails)
+                    else
+                      _CircleButton(
                       icon: Icons.refresh_rounded,
                       onPressed: onRefresh,
                       tooltip: refreshTooltip,

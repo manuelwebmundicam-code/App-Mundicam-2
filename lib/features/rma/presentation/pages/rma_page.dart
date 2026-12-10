@@ -967,37 +967,86 @@ class _RmaPageState extends ConsumerState<RmaPage> {
     return '${two(parsed.day)}/${two(parsed.month)}/${parsed.year} · ${two(parsed.hour)}:${two(parsed.minute)}';
   }
 
+  // Traducción visual exclusivamente: nunca cambia el estado real del RMA
+  // que recibimos desde WooCommerce / el plugin de devoluciones.
+  static String _statusLabelEs(String status, String serverLabel) {
+    String normalize(String value) => value
+        .trim()
+        .toLowerCase()
+        .replaceFirst(RegExp(r'^wc-'), '')
+        .replaceAll('_', '-');
+
+    const labels = <String, String>{
+      'pending': 'Pendiente',
+      'processing': 'En proceso',
+      'in-progress': 'En proceso',
+      'in progress': 'En proceso',
+      'completed': 'Completado',
+      'complete': 'Completado',
+      'new': 'Nueva',
+      'approved': 'Aprobada',
+      'accepted': 'Aceptada',
+      'received': 'Recibida',
+      'rejected': 'Rechazada',
+      'refused': 'Rechazada',
+      'cancelled': 'Cancelada',
+      'canceled': 'Cancelada',
+      'on-hold': 'En espera',
+      'on hold': 'En espera',
+      'waiting': 'En espera',
+      'closed': 'Cerrada',
+      'refunded': 'Reembolsada',
+      'returned': 'Devuelta',
+    };
+
+    // Preferimos el código del servidor: el texto recibido puede venir
+    // en inglés aunque la aplicación se muestre en español.
+    return labels[normalize(status)] ??
+        labels[normalize(serverLabel)] ??
+        (serverLabel.isNotEmpty ? serverLabel : status.toUpperCase());
+  }
+
   static _RmaStatusData _statusData(String status, String serverLabel) {
+    final label = _statusLabelEs(status, serverLabel);
+    final normalizedStatus = status
+        .trim()
+        .toLowerCase()
+        .replaceFirst(RegExp(r'^wc-'), '')
+        .replaceAll('_', '-');
+
     switch (_statusGroup(status)) {
       case 'completed':
         return _RmaStatusData(
           Colors.green.shade700,
-          serverLabel.isEmpty ? 'Completado' : serverLabel,
+          label,
           Icons.check_circle_outline,
         );
       case 'processing':
         return _RmaStatusData(
           Colors.blue.shade700,
-          serverLabel.isEmpty ? 'En proceso' : serverLabel,
+          label,
           Icons.sync_rounded,
         );
       case 'pending':
         return _RmaStatusData(
           Colors.orange.shade700,
-          serverLabel.isEmpty ? 'Pendiente' : serverLabel,
+          label,
           Icons.schedule_rounded,
         );
       default:
-        if (status == 'cancelled' || status == 'rejected') {
+        if (normalizedStatus == 'cancelled' ||
+            normalizedStatus == 'canceled' ||
+            normalizedStatus == 'rejected' ||
+            normalizedStatus == 'refused') {
           return _RmaStatusData(
             Colors.red.shade700,
-            serverLabel.isEmpty ? 'Cancelado' : serverLabel,
+            label,
             Icons.cancel_outlined,
           );
         }
         return _RmaStatusData(
           Colors.grey.shade700,
-          serverLabel.isEmpty ? status.toUpperCase() : serverLabel,
+          label,
           Icons.info_outline,
         );
     }

@@ -1,3 +1,4 @@
+import 'package:mundicam/core/search/keyword_family.dart';
 import 'package:mundicam/features/catalog/data/models/producto.dart';
 
 /// Motor de búsqueda local/profesional de MundiCam.
@@ -193,7 +194,7 @@ class MundicamSearchEngine {
 
   static String cleanQuery(String value) {
     final fixed = _fixCommonTypos(value.trim().replaceAll(RegExp(r'\s+'), ' '));
-    return fixed.trim().replaceAll(RegExp(r'\s+'), ' ');
+    return KeywordFamily.canonical(fixed);
   }
 
   static bool looksLikeSku(String value) {

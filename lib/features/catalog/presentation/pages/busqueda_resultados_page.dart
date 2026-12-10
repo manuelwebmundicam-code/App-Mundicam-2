@@ -1,3 +1,4 @@
+import 'package:mundicam/core/search/keyword_family.dart';
 // busqueda_resultados_page.dart
 import 'dart:async';
 import 'package:flutter/foundation.dart';
@@ -16,6 +17,7 @@ import 'package:mundicam/features/catalog/presentation/providers/filter_provider
 import 'package:mundicam/features/quotes/data/models/local_quote_model.dart';
 import 'package:mundicam/features/quotes/presentation/providers/local_quote_provider.dart';
 import 'package:mundicam/features/quotes/presentation/widgets/quote_selection_dialog.dart';
+import 'package:mundicam/features/catalog/presentation/widgets/product_short_description_bullets.dart';
 import 'package:mundicam/shared/theme/app_theme.dart';
 import 'package:mundicam/shared/widgets/professional_page_app_bar.dart';
 
@@ -81,6 +83,7 @@ class _BusquedaResultadosPageState extends ConsumerState<BusquedaResultadosPage>
   void initState() {
     super.initState();
     _cleanedQuery = _SearchEngine.cleanQuery(widget.query);
+    if (KeywordFamily.family(_cleanedQuery).isNotEmpty) _orderBy = '';
     _scrollController.addListener(_onScroll);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       MundicamAnalyticsService.instance
@@ -314,7 +317,7 @@ class _BusquedaResultadosPageState extends ConsumerState<BusquedaResultadosPage>
     if (!mounted || selectedOrder == null) return;
 
     setState(() {
-      _orderBy = selectedOrder.trim().isEmpty ? (mundicamQaNoDefaultSort ? '' : 'price_asc') : selectedOrder;
+      _orderBy = selectedOrder.trim().isEmpty ? (mundicamQaNoDefaultSort || KeywordFamily.family(_cleanedQuery).isNotEmpty ? '' : 'price_asc') : selectedOrder;
     });
     _loadResults(forceRefresh: true);
   }
@@ -1562,7 +1565,7 @@ class _SearchEngine {
   ];
 
   static String cleanQuery(String value) {
-    return value.trim().replaceAll(RegExp(r'\s+'), ' ');
+    return KeywordFamily.canonical(value.trim().replaceAll(RegExp(r'\s+'), ' '));
   }
 
   static List<Product> sortByRelevance(List<Product> products, String query) {
@@ -1577,6 +1580,8 @@ class _SearchEngine {
         .toList();
 
     scored.sort((a, b) {
+      final familyOrder = KeywordFamily.tier(b.product.name, b.product.sku, query).compareTo(KeywordFamily.tier(a.product.name, a.product.sku, query));
+      if (familyOrder != 0) return familyOrder;
       final byScore = b.score.compareTo(a.score);
       if (byScore != 0) return byScore;
       return a.product.name.compareTo(b.product.name);
@@ -1960,7 +1965,6 @@ class ProductTileBusqueda extends ConsumerStatefulWidget {
 class _ProductTileBusquedaState extends ConsumerState<ProductTileBusqueda> {
   int cantidad = 1;
   bool _isAddingToQuote = false;
-  bool _descripcionExpandida = false;
 
   double _precioDouble(Product p) {
     return double.tryParse(p.price.replaceAll(',', '.').trim()) ?? 0;
@@ -1985,9 +1989,8 @@ class _ProductTileBusquedaState extends ConsumerState<ProductTileBusqueda> {
     final short = _limpiarDescripcionTarjeta(product.shortDescription);
     if (short.isNotEmpty) return short;
 
-    final long = _limpiarDescripcionTarjeta(product.description);
-    if (long.isNotEmpty) return long;
-
+    // En el listado solo se muestra la descripción CORTA de WooCommerce.
+    // La descripción larga pertenece a «Ficha técnica detallada».
     return '';
   }
 
@@ -2050,8 +2053,7 @@ class _ProductTileBusquedaState extends ConsumerState<ProductTileBusqueda> {
             .replaceAll(RegExp(r'\s+'), ' ')
             .trim())
         .where((line) => line.isNotEmpty)
-        .map((line) => RegExp(r'[.!?;:]$').hasMatch(line) ? line : '$line.')
-        // Una característica por línea: no volver a pegarlas en un párrafo.
+        // Respetar la puntuación original de la web.
         .join('\n')
         .trim();
   }
@@ -2173,63 +2175,7 @@ class _ProductTileBusquedaState extends ConsumerState<ProductTileBusqueda> {
                           ],
                           if (descripcionTarjeta.isNotEmpty) ...[
                             const SizedBox(height: 7),
-                            LayoutBuilder(
-                              builder: (context, constraints) {
-                                const descriptionStyle = TextStyle(
-                                  fontSize: 11.4,
-                                  color: Color(0xFF6B7280),
-                                  height: 1.4,
-                                  fontWeight: FontWeight.w500,
-                                );
-
-                                final textPainter = TextPainter(
-                                  text: TextSpan(
-                                    text: descripcionTarjeta,
-                                    style: descriptionStyle,
-                                  ),
-                                  maxLines: 2,
-                                  textDirection: Directionality.of(context),
-                                )..layout(maxWidth: constraints.maxWidth);
-
-                                final necesitaVerMas = textPainter.didExceedMaxLines;
-
-                                return Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      descripcionTarjeta,
-                                      maxLines: _descripcionExpandida ? null : 2,
-                                      overflow: _descripcionExpandida
-                                          ? TextOverflow.visible
-                                          : TextOverflow.ellipsis,
-                                      style: descriptionStyle,
-                                    ),
-                                    if (necesitaVerMas || _descripcionExpandida) ...[
-                                      const SizedBox(height: 2),
-                                      GestureDetector(
-                                        behavior: HitTestBehavior.opaque,
-                                        onTap: () {
-                                          setState(() {
-                                            _descripcionExpandida = !_descripcionExpandida;
-                                          });
-                                        },
-                                        child: Padding(
-                                          padding: const EdgeInsets.symmetric(vertical: 2),
-                                          child: Text(
-                                            _descripcionExpandida ? 'Ver menos' : 'Ver más',
-                                            style: const TextStyle(
-                                              fontSize: 10.5,
-                                              fontWeight: FontWeight.w800,
-                                              color: AppColors.primary,
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ],
-                                );
-                              },
-                            ),
+                            ProductShortDescriptionBullets(text: p.shortDescription, productId: p.id),
                           ],
                           const SizedBox(height: 10),
                           LayoutBuilder(

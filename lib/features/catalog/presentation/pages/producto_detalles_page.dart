@@ -16,6 +16,7 @@ import 'package:mundicam/features/cart/presentation/providers/cart_provider.dart
 import 'package:mundicam/features/catalog/data/models/producto.dart';
 import 'package:mundicam/features/quotes/data/models/local_quote_model.dart';
 import 'package:mundicam/features/quotes/presentation/providers/local_quote_provider.dart';
+import 'package:mundicam/features/catalog/presentation/widgets/product_short_description_bullets.dart';
 import 'package:mundicam/shared/theme/app_theme.dart';
 import 'package:mundicam/shared/widgets/professional_page_app_bar.dart';
 
@@ -263,6 +264,16 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
     try {
       final api = ApiService();
       final product = widget.product;
+      final related = await api.getProductosRelacionados(product.id);
+      if (!mounted) return;
+      if (related != null) {
+        setState(() {
+          _recomendados = related;
+          _cargandoRecomendados = false;
+        });
+        return;
+      }
+      // Compatibility only with the previous PHP (route not installed).
       final brand = product.brandName?.trim() ?? '';
       final preferredCategoryIds = _preferredRelatedCategoryIds(product);
 
@@ -340,7 +351,7 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
       });
 
       final finalProducts =
-          scored.map((entry) => entry.key).take(6).toList();
+          scored.map((entry) => entry.key).take(12).toList();
 
       if (!mounted) return;
       setState(() {
@@ -973,12 +984,19 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
     for (var i = 0; i < lines.length - 1; i += 2) {
       final key = lines[i].trim().replaceAll(RegExp(r'[:\-–—]+$'), '').trim();
       final value = lines[i + 1].trim();
-      if (key.isEmpty || value.isEmpty) continue;
-      if (key.length > 58) return <MapEntry<String, String>>[];
+      // Si no son realmente filas técnicas, utilizar la vista de texto:
+      // así no se asigna un valor a una cabecera por error.
+      if (key.isEmpty || value.isEmpty || key.length > 58) {
+        return <MapEntry<String, String>>[];
+      }
       rows.add(MapEntry(key, value));
     }
-
-    return rows.length >= 2 ? rows : <MapEntry<String, String>>[];
+    if (rows.length < 2) return <MapEntry<String, String>>[];
+    if (lines.length.isOdd) {
+      // No perder la última línea de una ficha con un campo suelto.
+      rows.add(MapEntry('Información adicional', lines.last));
+    }
+    return rows;
   }
 
 
@@ -1134,10 +1152,13 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
       data: (value) => value,
       orElse: () => false,
     );
+    // WooCommerce: descripción corta = Características principales;
+    // descripción larga = Ficha técnica detallada. Sin límites artificiales.
     final descCorta = _normalizeMultilineText(_limpiarHtml(p.shortDescription));
     final descLimpia = _normalizeMultilineText(_limpiarHtml(p.description));
+    // La descripción larga sigue siendo la de WooCommerce. Si viene como
+    // tabla Parámetro/Valor recuperamos sus recuadros originales sin límites.
     final descripcionCompletaRows = _parseKeyValueRows(descLimpia);
-    final attributeRows = _attributeRows(p);
     final categoriaVisual = _resolveVisualCategory(p);
 
     String? marca;
@@ -1185,21 +1206,20 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
             const SizedBox(height: 18),
             _buildSectionTitle('INFORMACIÓN TÉCNICA'),
             const SizedBox(height: 12),
-            if (descCorta.isNotEmpty) ...[
+            if (descCorta.isNotEmpty && descCorta != 'Sin descripción') ...[
               _buildShortDescriptionCard(
-                descCorta,
+                p.shortDescription,
+                productId: p.id,
                 title: 'Características principales',
                 icon: Icons.tune_rounded,
               ),
               const SizedBox(height: 12),
             ],
-            if (attributeRows.isNotEmpty) ...[
-              _buildAttributesCard(attributeRows),
-              const SizedBox(height: 12),
-            ],
+            // «Datos técnicos destacados» permanece eliminado.
+            // Ficha larga: recuperar los recuadros de dos columnas cuando
+            // WooCommerce envía una tabla. No truncar filas ni valores.
             if (descLimpia.isNotEmpty &&
-                descLimpia != 'Sin descripción detallada' &&
-                descLimpia != descCorta) ...[
+                descLimpia != 'Sin descripción detallada') ...[
               if (descripcionCompletaRows.isNotEmpty)
                 _buildExpandableKeyValueCard(
                   title: 'Ficha técnica detallada',
@@ -1208,7 +1228,7 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
                 )
               else
                 _buildExpandableDescription(
-                  title: 'Descripción técnica',
+                  title: 'Ficha técnica detallada',
                   icon: Icons.article_outlined,
                   text: descLimpia,
                 ),
@@ -1453,7 +1473,7 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
                               borderRadius: BorderRadius.circular(999),
                             ),
                             child: Text(
-                              '-$descuento%',
+                              descuento == 0 ? 'Promo' : '-$descuento%',
                               style: const TextStyle(
                                 fontSize: 11,
                                 fontWeight: FontWeight.w900,
@@ -1788,12 +1808,12 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
   }
 
   Widget _buildShortDescriptionCard(
-      String text, {
-        required String title,
-        required IconData icon,
-      }) {
-    final lines = _descriptionLines(text);
-    if (lines.isEmpty) return const SizedBox.shrink();
+    String text, {
+    required int productId,
+    required String title,
+    required IconData icon,
+  }) {
+    if (text.trim().isEmpty) return const SizedBox.shrink();
 
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
@@ -1822,46 +1842,19 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
             ],
           ),
           const SizedBox(height: 12),
-          ...List.generate(lines.length > 10 ? 10 : lines.length, (index) {
-            final rawLine = lines[index];
-            final cleanLine = rawLine.replaceFirst(RegExp(r'^[•\-–—]+\s*'), '').trim();
-            final line = cleanLine.isEmpty ||
-                    RegExp(r'[.!?;:]$').hasMatch(cleanLine)
-                ? cleanLine
-                : '$cleanLine.';
-
-            return Padding(
-              padding: EdgeInsets.only(
-                bottom: index == lines.length - 1 ? 0 : 9,
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Container(
-                    width: 7,
-                    height: 7,
-                    margin: const EdgeInsets.only(top: 7),
-                    decoration: const BoxDecoration(
-                      color: AppColors.primary,
-                      shape: BoxShape.circle,
-                    ),
-                  ),
-                  const SizedBox(width: 9),
-                  Expanded(
-                    child: Text(
-                      line,
-                      style: const TextStyle(
-                        fontSize: 13.8,
-                        color: _dark,
-                        height: 1.42,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            );
-          }),
+          ProductShortDescriptionBullets(
+            text: text,
+            productId: productId,
+            showAll: true,
+            bulletColor: AppColors.primary,
+            itemSpacing: 9,
+            textStyle: const TextStyle(
+              fontSize: 13.8,
+              color: _dark,
+              height: 1.42,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
         ],
       ),
     );
@@ -2108,7 +2101,12 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
     required IconData icon,
     required String text,
   }) {
-    final lines = _descriptionLines(text);
+    // Mostrar el contenido completo de la descripción larga de WooCommerce:
+    // ni filtrar títulos ni perder la última fila de una tabla.
+    final lines = text.split('\n')
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty)
+        .toList();
     if (lines.isEmpty) return const SizedBox.shrink();
 
     return Container(
@@ -2153,71 +2151,82 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
           AnimatedCrossFade(
             firstChild: const SizedBox.shrink(),
             secondChild: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: List.generate(lines.length, (index) {
-                  final line = lines[index];
-                  final looksLikeBullet =
-                      line.startsWith('•') ||
-                          line.startsWith('-') ||
-                          line.startsWith('–') ||
-                          line.startsWith('—');
-
-                  if (looksLikeBullet) {
-                    final cleanLine = line
-                        .replaceFirst(RegExp(r'^[•\-–—]+\s*'), '')
-                        .trim();
-
-                    return Padding(
-                      padding: EdgeInsets.only(bottom: index == lines.length - 1 ? 0 : 8),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Container(
-                            width: 5,
-                            height: 5,
-                            margin: const EdgeInsets.only(top: 8),
-                            decoration: const BoxDecoration(
-                              color: AppColors.primary,
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
+              padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF8FAFC),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: _border),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: List.generate(lines.length, (index) {
+                    final line = lines[index];
+                    final isLast = index == lines.length - 1;
+                    final looksLikeBullet = RegExp(r'^[•\-–—]').hasMatch(line);
+                    final cleanLine = looksLikeBullet
+                        ? line.replaceFirst(RegExp(r'^[•\-–—]+\s*'), '').trim()
+                        : line;
+                    final isHeading = !looksLikeBullet &&
+                        line.length <= 42 &&
+                        !line.contains('.') &&
+                        !line.contains(':') &&
+                        !isLast;
+                    return Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 13,
+                        vertical: 11,
+                      ),
+                      decoration: BoxDecoration(
+                        color: index.isEven
+                            ? Colors.white
+                            : const Color(0xFFF8FAFC),
+                        border: isLast
+                            ? null
+                            : const Border(
+                                bottom: BorderSide(color: _border),
+                              ),
+                      ),
+                      child: looksLikeBullet
+                          ? Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  '•',
+                                  style: TextStyle(
+                                    color: AppColors.primary,
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    cleanLine,
+                                    style: const TextStyle(
+                                      fontSize: 13,
+                                      color: _dark,
+                                      height: 1.4,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            )
+                          : Text(
                               cleanLine,
-                              style: const TextStyle(
-                                fontSize: 13.5,
-                                color: _dark,
-                                height: 1.5,
-                                fontWeight: FontWeight.w500,
+                              style: TextStyle(
+                                fontSize: isHeading ? 13.5 : 13,
+                                color: isHeading ? _dark : _muted,
+                                height: 1.4,
+                                fontWeight: isHeading
+                                    ? FontWeight.w800
+                                    : FontWeight.w500,
                               ),
                             ),
-                          ),
-                        ],
-                      ),
                     );
-                  }
-
-                  final isHeading = line.length <= 42 &&
-                      !line.contains('.') &&
-                      !line.contains(':') &&
-                      index != lines.length - 1;
-
-                  return Padding(
-                    padding: EdgeInsets.only(bottom: index == lines.length - 1 ? 0 : 10),
-                    child: Text(
-                      line,
-                      style: TextStyle(
-                        fontSize: isHeading ? 14.2 : 13.5,
-                        color: isHeading ? _dark : _muted,
-                        height: isHeading ? 1.25 : 1.55,
-                        fontWeight: isHeading ? FontWeight.w900 : FontWeight.w500,
-                      ),
-                    ),
-                  );
-                }),
+                  }),
+                ),
               ),
             ),
             crossFadeState: _descriptionExpanded
@@ -2518,20 +2527,12 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
             const SizedBox(width: 10),
             const Expanded(
               child: Text(
-                'Productos relacionados',
+                'Productos similares',
                 style: TextStyle(
                   fontWeight: FontWeight.w900,
                   fontSize: 16,
                   color: _dark,
                 ),
-              ),
-            ),
-            Text(
-              '${_recomendados.length} recomendados',
-              style: const TextStyle(
-                fontSize: 10.5,
-                fontWeight: FontWeight.w700,
-                color: _muted,
               ),
             ),
           ],
@@ -2540,7 +2541,7 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
         const Padding(
           padding: EdgeInsets.only(left: 14),
           child: Text(
-            'Seleccionados por categoría, marca y características',
+            'Explora otras opciones del catálogo',
             style: TextStyle(
               fontSize: 11.5,
               height: 1.25,

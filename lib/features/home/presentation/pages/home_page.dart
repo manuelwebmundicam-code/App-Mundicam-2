@@ -34,7 +34,9 @@ class HomePage extends ConsumerStatefulWidget {
   ConsumerState<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends ConsumerState<HomePage> {
+class _HomePageState extends ConsumerState<HomePage>
+    with WidgetsBindingObserver {
+  bool _keyboardVisible = false;
   bool _showSecondaryContent = false;
   bool _showChatBox = false;
   bool _showBrands = false;
@@ -71,6 +73,7 @@ class _HomePageState extends ConsumerState<HomePage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     debugPrint('🍎 HOMEPAGE_INIT');
     // Validación comercial anticipada, no bloquea Inicio.
     unawaited(_apiService.refreshSessionContextFromBackend());
@@ -202,7 +205,17 @@ class _HomePageState extends ConsumerState<HomePage> {
   }
 
   @override
+  void didChangeMetrics() {
+    if (!mounted) return;
+    final visible = View.of(context).viewInsets.bottom > 0;
+    if (visible != _keyboardVisible) {
+      setState(() => _keyboardVisible = visible);
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _homeScrollController.removeListener(_handleHomeScroll);
     _homeScrollController.dispose();
     super.dispose();
@@ -414,9 +427,15 @@ class _HomePageState extends ConsumerState<HomePage> {
     ref.watch(categoriesProvider);
     _scheduleCategoryPreload();
 
+    final keyboardVisible = _keyboardVisible ||
+        View.of(context).viewInsets.bottom > 0 ||
+        MediaQuery.viewInsetsOf(context).bottom > 0;
+
     return Scaffold(
       backgroundColor: _pageBg,
+      resizeToAvoidBottomInset: true,
       body: SafeArea(
+        bottom: !keyboardVisible,
         child: GestureDetector(
           behavior: HitTestBehavior.translucent,
           onTap: () => FocusScope.of(context).unfocus(),
@@ -469,7 +488,7 @@ class _HomePageState extends ConsumerState<HomePage> {
                   ),
                 ),
               ),
-              if (_showChatBox)
+              if (_showChatBox && !keyboardVisible)
                 ChatBox(
                   bottomOffset: _chatBottomOffset,
                 ),

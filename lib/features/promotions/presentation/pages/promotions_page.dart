@@ -1,4 +1,5 @@
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:mundicam/core/analytics/mundicam_analytics_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -17,6 +18,7 @@ class PromotionsPage extends ConsumerWidget {
     BuildContext context,
     PromotionModel promotion,
   ) async {
+    MundicamAnalyticsService.instance.recordPromotionClick(promotion.id);
     // Una etiqueta de productos PROMO abre el catálogo NATIVO. Las demás
     // promociones mantienen la apertura web que ya funcionaba.
     final productTagSlug = promotion.productPromotionTagSlug;
@@ -73,6 +75,7 @@ class PromotionsPage extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    MundicamAnalyticsService.instance.trackScreenViewForRoute(context, 'promotions');
     final promotionsAsync = ref.watch(promotionsProvider);
 
     return Scaffold(

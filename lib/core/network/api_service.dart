@@ -1,3 +1,4 @@
+import 'package:mundicam/core/search/keyword_family.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -614,6 +615,8 @@ class ApiService {
   // Una sola petición de filtros por usuario, categoría, marca y búsqueda.
   final Map<String, Future<List<CatalogFilterGroup>>> _catalogFiltersInFlight =
       {};
+  // In-flight only: no additional cache of commercial prices. Keys never logged.
+  final Map<String, Future<CatalogProductsResult?>> _websiteFallbackInFlight = {};
   // Evita que una petición anterior sobrescriba un refresh de filtros.
   final Map<String, Object> _catalogFilterLatestRequest = {};
   final Map<int, CategoryModel> _knownCategories = <int, CategoryModel>{};
@@ -989,6 +992,7 @@ class ApiService {
       final watch = Stopwatch()..start();
       final response = await _appGet('/me');
       watch.stop();
+      _reportCatalogTiming('session_me', watch);
       // Una sesión antigua no puede sobrescribir los permisos de la nueva.
       if (_appToken != tokenAtStart) return;
       if (kDebugMode) {
@@ -2159,7 +2163,7 @@ class ApiService {
     final requestedPage = page <= 0 ? 1 : page;
     final requestedPerPage = perPage <= 0 ? 30 : perPage;
     final cleanBrandName = (brandName ?? '').trim();
-    final cleanSearch = (search ?? '').trim().replaceAll(RegExp(r'\s+'), ' ');
+    final cleanSearch = KeywordFamily.canonical((search ?? '').trim().replaceAll(RegExp(r'\s+'), ' '));
     final mappedOrderBy = _mapOrderByForApp(orderBy);
 
     final effectiveBrandId = (brandId != null && brandId > 0)
@@ -2177,6 +2181,8 @@ class ApiService {
         ? _fastSearchFirstPageSize
         : requestedPerPage;
 
+    final tokenAtStart = _appToken;
+    final identityAtStart = catalogCacheIdentity;
     final cacheKey = _catalogProductsCacheKey(
       categoryId: categoryId,
       brandId: effectiveBrandId,
@@ -2228,14 +2234,41 @@ class ApiService {
     if (guarded.products.isEmpty &&
         effectiveBrandName.isNotEmpty &&
         requestedPage == 1) {
-      final websiteFallback = await _websiteBrandProductsFallback(
+      // The website fallback only proves brand/category membership. Never
+      // silently drop selected attributes, free-text/SKU or explicit ordering.
+      if (cleanSearch.isNotEmpty || mappedOrderBy.isNotEmpty ||
+          (attributeTermIds?.isNotEmpty ?? false) ||
+          (attributeLabels?.isNotEmpty ?? false)) {
+        if (kDebugMode) debugPrint('MUNDICAM_BRAND_FALLBACK_SKIPPED reason=constraints');
+        return guarded;
+      }
+      if (_appToken != tokenAtStart || catalogCacheIdentity != identityAtStart) {
+        throw StateError('Sesión de catálogo modificada');
+      }
+      // Share simultaneous identical fallbacks, only within the same session.
+      // The credential is used exclusively in this ephemeral in-memory key.
+      final fallbackKey = jsonEncode(<String>[
+        _baseUrl, tokenAtStart, identityAtStart, cacheKey,
+      ]);
+      final request = _websiteFallbackInFlight[fallbackKey] ??=
+          _websiteBrandProductsFallback(
         brandId: effectiveBrandId,
         brandName: effectiveBrandName,
         categoryId: categoryId,
         perPage: requestedPerPage,
       );
-      if (websiteFallback != null && websiteFallback.products.isNotEmpty) {
-        return websiteFallback;
+      try {
+        final websiteFallback = await request;
+        if (_appToken != tokenAtStart || catalogCacheIdentity != identityAtStart) {
+          throw StateError('Sesión de catálogo modificada');
+        }
+        if (websiteFallback != null && websiteFallback.products.isNotEmpty) {
+          return websiteFallback;
+        }
+      } finally {
+        if (identical(_websiteFallbackInFlight[fallbackKey], request)) {
+          _websiteFallbackInFlight.remove(fallbackKey);
+        }
       }
     }
 
@@ -2305,6 +2338,11 @@ class ApiService {
         }
       }
 
+      // A category requested by the user must never become a brand-wide query.
+      if (categoryId != null && categoryId > 0 && categorySlug.isEmpty) {
+        if (kDebugMode) debugPrint('MUNDICAM_BRAND_FALLBACK_SKIPPED reason=category_unresolved');
+        return null;
+      }
       List<String> skus = const <String>[];
       for (final brandSlug in brandSlugCandidates) {
         skus = await _websiteSkusForBrand(
@@ -2509,9 +2547,11 @@ class ApiService {
   Future<CatalogProductsResult?> _requestContextSearchPage({
     required String search,
     required int perPage,
+    int page = 1,
   }) async {
     final clean = search.trim().replaceAll(RegExp(r'\s+'), ' ');
     if (clean.length < 2 || _looksLikeSku(clean)) return null;
+    final watch = Stopwatch()..start();
 
     try {
       final params = <String, dynamic>{
@@ -2519,6 +2559,7 @@ class ApiService {
         'q': clean,
         'per_page': perPage <= 0 ? 30 : perPage,
         'limit': perPage <= 0 ? 30 : perPage,
+        'page': page,
         'smart_search': 1,
         'search_mode': 'relevance',
         ..._buildSmartSearchParams(clean),
@@ -2528,19 +2569,25 @@ class ApiService {
         '/context-search',
         queryParameters: params,
       );
+      watch.stop();
+      _reportCatalogTiming('context_search', watch);
       final result = _catalogResultFromResponse(
         response.data,
-        requestedPage: 1,
+        requestedPage: page,
         logPrefix: '✅ Context-search MundiCam',
       );
 
-      if (result.products.isEmpty) return null;
+      if (result.products.isEmpty && (page <= 1 || KeywordFamily.family(clean).isEmpty)) return null;
       return _applyClientSearchRanking(
         result,
         clean,
         requestedPerPage: perPage,
       );
     } catch (e) {
+      if (watch.isRunning) {
+        watch.stop();
+        _reportCatalogTiming('context_search', watch, error: e);
+      }
       if (kDebugMode) {
         debugPrint('⚠️ Context-search no disponible para "$clean": $e');
       }
@@ -2573,7 +2620,7 @@ class ApiService {
     final canUseContextSearch =
         search.trim().isNotEmpty &&
         !_looksLikeSku(search) &&
-        page <= 1 &&
+        (page <= 1 || KeywordFamily.family(search).isNotEmpty) &&
         (categoryId == null || categoryId <= 0) &&
         (brandId == null || brandId <= 0) &&
         brandName.trim().isEmpty &&
@@ -2584,8 +2631,10 @@ class ApiService {
       final contextResult = await _requestContextSearchPage(
         search: search,
         perPage: perPage,
+        page: page,
       );
-      if (contextResult != null && contextResult.products.isNotEmpty) {
+      if (contextResult != null && (contextResult.products.isNotEmpty ||
+          (page > 1 && KeywordFamily.family(search).isNotEmpty))) {
         return contextResult;
       }
     }
@@ -2616,8 +2665,16 @@ class ApiService {
     }
 
     final watch = Stopwatch()..start();
-    final response = await _appGet('/products', queryParameters: params);
+    final Response<dynamic> response;
+    try {
+      response = await _appGet('/products', queryParameters: params);
+    } catch (error) {
+      watch.stop();
+      _reportCatalogTiming(search.isNotEmpty ? 'search_api' : 'products_api', watch, error: error);
+      rethrow;
+    }
     watch.stop();
+    _reportCatalogTiming(search.isNotEmpty ? 'search_api' : 'products_api', watch);
     if (kDebugMode) {
       debugPrint(
         'MUNDICAM_API_PRODUCTS_TIMING '
@@ -2641,6 +2698,18 @@ class ApiService {
     }
 
     return _applyClientSearchRanking(result, search, requestedPerPage: perPage);
+  }
+
+  void _reportCatalogTiming(String operation, Stopwatch watch, {Object? error}) {
+    if (MundicamDebugVps.enabled) return;
+    final dioError = error is DioException ? error : null;
+    final timedOut = dioError?.type == DioExceptionType.connectionTimeout ||
+        dioError?.type == DioExceptionType.receiveTimeout ||
+        dioError?.type == DioExceptionType.sendTimeout || error is TimeoutException;
+    MundicamAnalyticsService.instance.recordPerformance(operation,
+      watch.elapsedMilliseconds,
+      outcome: error == null ? 'ok' : timedOut ? 'timeout' : 'error',
+      httpStatus: dioError?.response?.statusCode);
   }
 
   String _catalogProductsCacheKey({
@@ -2981,7 +3050,7 @@ class ApiService {
     String query, {
     int limit = 12,
   }) async {
-    final clean = query.trim().replaceAll(RegExp(r'\s+'), ' ');
+    final clean = KeywordFamily.canonical(query); 
     if (clean.length < 2) return const <Product>[];
 
     await refreshSessionContextFromBackend();
@@ -3303,6 +3372,8 @@ class ApiService {
     }
 
     final meaningful = _meaningfulSearchTokens(cleanQuery);
+    if (KeywordFamily.family(cleanQuery).isNotEmpty && meaningful.length == 1 &&
+        KeywordFamily.tier(product.name, product.sku, cleanQuery) >= 2) return true;
     if (meaningful.isEmpty) return true;
 
     final haystack = _productSearchHaystack(product);
@@ -3337,7 +3408,7 @@ class ApiService {
   }
 
   List<String> _expandedSearchQueries(String query) {
-    final clean = query.trim().replaceAll(RegExp(r'\s+'), ' ');
+    final clean = KeywordFamily.canonical(query); 
     final brand = _knownBrandInSearch(clean);
     final tokens = _looseSearchTokens(clean);
     final queries = <String>[];
@@ -3466,6 +3537,8 @@ class ApiService {
 
     final sorted = _dedupeProductsById(products);
     sorted.sort((a, b) {
+      final familyOrder = KeywordFamily.tier(b.name, b.sku, query).compareTo(KeywordFamily.tier(a.name, a.sku, query));
+      if (familyOrder != 0) return familyOrder;
       final byScore = score(b).compareTo(score(a));
       if (byScore != 0) return byScore;
       return a.name.compareTo(b.name);
@@ -3474,7 +3547,7 @@ class ApiService {
   }
 
   Future<List<Product>> buscarProductos(String query) async {
-    final clean = query.trim().replaceAll(RegExp(r'\s+'), ' ');
+    final clean = KeywordFamily.canonical(query); 
     if (clean.isEmpty) return const <Product>[];
 
     // Respuesta rápida para chat, home y buscadores simples: primera página pequeña.
@@ -3558,11 +3631,73 @@ class ApiService {
     return hydrated;
   }
 
+  // Share only identical read requests in the same authenticated context.
+  // No persistent cache, no changes to POST, cart, filters or catalog routes.
+  final Map<String, Future<Response<dynamic>>> _detailReadsInFlight = {};
+
+  Future<Response<dynamic>> _sharedProductRead(
+    String path, {
+    Map<String, dynamic>? queryParameters,
+  }) async {
+    await _ensureInitialized();
+    _ensureHasAppToken();
+    final token = _appToken;
+    final identity = catalogCacheIdentity;
+    final key = jsonEncode([_baseUrl, token, identity, _wpSessionCookie, _wpNonce, path, queryParameters]);
+    final pending = _detailReadsInFlight[key] ??= _appGet(path, queryParameters: queryParameters);
+    try {
+      final response = await pending;
+      if (_appToken != token || catalogCacheIdentity != identity) {
+        throw StateError('Sesión de catálogo modificada');
+      }
+      return response;
+    } finally {
+      if (identical(_detailReadsInFlight[key], pending)) {
+        _detailReadsInFlight.remove(key);
+      }
+    }
+  }
+
+  // null means the older PHP does not expose the new route. Empty is valid.
+  Future<List<Product>?> getProductosRelacionados(int id) async {
+    if (id <= 0) return <Product>[];
+    final watch = Stopwatch()..start();
+    try {
+      final response = await _sharedProductRead('/products/$id/related', queryParameters: const {'limit': 12});
+      final data = _responseMap(response.data);
+      if (data['success'] != true || data['related_source'] != 'woocommerce' || data['products'] is! List) {
+        throw StateError('Respuesta de relacionados inválida');
+      }
+      final products = (data['products'] as List)
+          .map((item) => Product.fromJson(_asMap(item)))
+          .where((item) => item.id > 0 && item.id != id)
+          .take(12).toList();
+      watch.stop();
+      _reportCatalogTiming('related_api', watch);
+      return products;
+    } on DioException catch (error) {
+      watch.stop();
+      _reportCatalogTiming('related_api', watch, error: error);
+      if (error.response?.statusCode == 404 &&
+          _responseMap(error.response?.data)['code'] == 'rest_no_route') return null;
+      if (error.response?.statusCode == 503 &&
+          _responseMap(error.response?.data)['code'] == 'mundicam_related_unavailable') return null;
+      rethrow;
+    } catch (error) {
+      watch.stop();
+      _reportCatalogTiming('related_api', watch, error: error);
+      rethrow;
+    }
+  }
+
   Future<Product?> getProductoById(int id) async {
     if (id <= 0) return null;
+    final watch = Stopwatch()..start();
 
     try {
-      final response = await _appGet('/products/$id');
+      final response = await _sharedProductRead('/products/$id');
+      watch.stop();
+      _reportCatalogTiming('product_detail', watch);
       final data = _responseMap(response.data);
       final productMap = _asMap(
         data['product'] ?? data['data'] ?? response.data,
@@ -3570,6 +3705,10 @@ class ApiService {
       if (productMap.isEmpty) return null;
       return Product.fromJson(productMap);
     } catch (e) {
+      if (watch.isRunning) {
+        watch.stop();
+        _reportCatalogTiming('product_detail', watch, error: e);
+      }
       if (kDebugMode) debugPrint('❌ Error getProductoById($id): $e');
       return null;
     }
@@ -3752,11 +3891,17 @@ class ApiService {
       return groups;
     }
 
+    final filterTiming = Stopwatch()..start();
     final request = fetch();
     if (!forceRefresh) _catalogFiltersInFlight[cacheKey] = request;
     try {
-      return await request;
+      final result = await request;
+      filterTiming.stop();
+      _reportCatalogTiming('filters_api', filterTiming);
+      return result;
     } catch (e) {
+      filterTiming.stop();
+      _reportCatalogTiming('filters_api', filterTiming, error: e);
       if (kDebugMode) debugPrint('⚠️ Error cargando filtros catálogo: $e');
       // El drawer distingue un catálogo legítimamente sin filtros de una
       // caída de red. Otros consumidores conservan el fallback anterior.
@@ -4159,6 +4304,28 @@ class ApiService {
     if (value.trim().isEmpty) return '';
     final parsed = html_parser.parse(value);
     return parsed.documentElement?.text.trim() ?? value.trim();
+  }
+
+  /// Only explicit WooCommerce cross-sells for the cart, not generic related
+  /// products. On an older server or a network failure, show no complements.
+  Future<List<Product>> getConfiguredCartCrossSells(int productId) async {
+    if (productId <= 0) return const <Product>[];
+    try {
+      final response = await _sharedProductRead('/products/$productId/cart-complements');
+      final root = _responseMap(response.data);
+      if (root['success'] != true || root['source'] != 'woocommerce_cross_sell_ids' ||
+          root['product_id'] != productId || root['products'] is! List) {
+        return const <Product>[];
+      }
+      return (root['products'] as List)
+          .whereType<Map>()
+          .map((raw) => Product.fromJson(Map<String, dynamic>.from(raw)))
+          .where((product) => product.id > 0 && product.id != productId && product.canAddToCart)
+          .toList();
+    } catch (error) {
+      if (kDebugMode) debugPrint('Complementos configurados no disponibles');
+      return const <Product>[];
+    }
   }
 
   /// Ventas cruzadas configuradas en WooCommerce para un producto.

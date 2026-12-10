@@ -1119,11 +1119,10 @@ class _QuotesPageState extends ConsumerState<QuotesPage> {
             ...quote.items.map((item) => _buildLocalItemTile(quote, item)),
             const SizedBox(height: 14),
             if (!isProcessing) ...[
-              _buildOutlinedButton('Guardar en el teléfono', Icons.download_rounded,
-                  const Color(0xFFA60909), () => _exportLocalQuotePdf(quote, saveToPhone: true)),
-              const SizedBox(height: 8),
-              _buildOutlinedButton('Compartir PDF', Icons.share_outlined,
-                  const Color(0xFF526071), () => _exportLocalQuotePdf(quote, saveToPhone: false)),
+              _buildPdfActions(
+                onSave: () => _exportLocalQuotePdf(quote, saveToPhone: true),
+                onShare: () => _exportLocalQuotePdf(quote, saveToPhone: false),
+              ),
               const SizedBox(height: 10),
               _buildCardButtons(
                 onDelete: () => _eliminarLocalQuote(quote.orderId, quote.nombre),
@@ -1201,11 +1200,10 @@ class _QuotesPageState extends ConsumerState<QuotesPage> {
             _buildWebExpandedContent(quote),
             if (!isProcessing) ...[
               const SizedBox(height: 14),
-              _buildOutlinedButton('Guardar en el teléfono', Icons.download_rounded,
-                  const Color(0xFFA60909), () => _exportWebQuotePdf(quote, saveToPhone: true)),
-              const SizedBox(height: 8),
-              _buildOutlinedButton('Compartir PDF', Icons.share_outlined,
-                  const Color(0xFF526071), () => _exportWebQuotePdf(quote, saveToPhone: false)),
+              _buildPdfActions(
+                onSave: () => _exportWebQuotePdf(quote, saveToPhone: true),
+                onShare: () => _exportWebQuotePdf(quote, saveToPhone: false),
+              ),
               const SizedBox(height: 10),
               _buildGradientButton(
                 'ACEPTAR Y PAGAR',
@@ -1805,6 +1803,73 @@ class _QuotesPageState extends ConsumerState<QuotesPage> {
         const SizedBox(height: 10),
         _buildGradientButton('ACEPTAR Y PAGAR', Icons.shopping_cart_rounded, onAccept),
       ],
+    );
+  }
+
+  // Estilo exclusivo para las acciones PDF; no afecta a otros botones.
+  Widget _buildPdfActions({
+    required VoidCallback onSave,
+    required VoidCallback onShare,
+  }) {
+    Widget action(String text, IconData icon, Color color, Color background,
+        Color border, VoidCallback onPressed) {
+      return OutlinedButton(
+        onPressed: onPressed,
+        style: OutlinedButton.styleFrom(
+          foregroundColor: color,
+          backgroundColor: background,
+          minimumSize: const Size(0, 48),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+          side: BorderSide(color: border),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          visualDensity: VisualDensity.standard,
+          tapTargetSize: MaterialTapTargetSize.padded,
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, size: 19),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                text,
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final save = action(
+          'Guardar en el teléfono', Icons.download_rounded,
+          const Color(0xFFA60909), const Color(0xFFFFF5F5),
+          const Color(0xFFEACACA), onSave,
+        );
+        final share = action(
+          'Compartir PDF', Icons.share_outlined,
+          const Color(0xFF475569), const Color(0xFFF8FAFC),
+          const Color(0xFFDCE2E9), onShare,
+        );
+        // En pantallas estrechas o con texto ampliado, evita desbordamientos.
+        final textScale = MediaQuery.of(context).textScaleFactor;
+        if (constraints.maxWidth >= 400 * (textScale > 1 ? textScale : 1)) {
+          return Row(
+            children: [
+              Expanded(child: save),
+              const SizedBox(width: 10),
+              Expanded(child: share),
+            ],
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [save, const SizedBox(height: 8), share],
+        );
+      },
     );
   }
 
