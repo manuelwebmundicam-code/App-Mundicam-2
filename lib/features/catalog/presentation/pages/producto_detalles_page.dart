@@ -154,10 +154,11 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
   bool _isAddingToCart = false;
   bool _isAddingToQuote = false;
   bool _descriptionExpanded = true;
-  bool _cargandoRecomendados = true;
   bool _isRefreshingProduct = false;
   Product? _productWithFreshStock;
   List<Product> _recomendados = [];
+  List<Product> _ventasDirigidas = [];
+  int _recommendationRevision = 0;
 
   static const Color _dark = Color(0xFF111827);
   static const Color _muted = Color(0xFF6B7280);
@@ -257,408 +258,44 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
   }
 
   Future<void> _cargarRecomendados() async {
-    if (mounted) {
-      setState(() => _cargandoRecomendados = true);
-    }
-
-    try {
-      final api = ApiService();
-      final product = widget.product;
-      final related = await api.getProductosRelacionados(product.id);
-      if (!mounted) return;
-      if (related != null) {
-        setState(() {
-          _recomendados = related;
-          _cargandoRecomendados = false;
-        });
-        return;
-      }
-      // Compatibility only with the previous PHP (route not installed).
-      final brand = product.brandName?.trim() ?? '';
-      final preferredCategoryIds = _preferredRelatedCategoryIds(product);
-
-      // Buscamos solo en universos que tengan relación real con el producto.
-      // No hacemos un fallback global de 50 productos porque era precisamente
-      // lo que generaba recomendaciones sin sentido.
-      final requests = <Future<List<Product>>>[];
-
-      for (final categoryId in preferredCategoryIds) {
-        requests.add(
-          api.getProductos(
-            categoryId: categoryId,
-            perPage: 28,
-          ),
-        );
-      }
-
-      if (brand.isNotEmpty) {
-        requests.add(
-          api.getProductos(
-            brand: brand,
-            perPage: 28,
-          ),
-        );
-      }
-
-      if (requests.isEmpty) {
-        if (!mounted) return;
-        setState(() {
-          _recomendados = <Product>[];
-          _cargandoRecomendados = false;
-        });
-        return;
-      }
-
-      final groups = await Future.wait(requests);
-      final candidatesById = <int, Product>{};
-
-      for (final group in groups) {
-        for (final candidate in group) {
-          if (candidate.id <= 0 ||
-              candidate.id == product.id ||
-              !candidate.canAddToCart) {
-            continue;
-          }
-          candidatesById[candidate.id] = candidate;
-        }
-      }
-
-      final scored = candidatesById.values.map((candidate) {
-        return MapEntry(
-          candidate,
-          _relatedProductScore(
-            product,
-            candidate,
-            preferredCategoryIds.toSet(),
-          ),
-        );
-      }).where((entry) {
-        // Un candidato tiene que compartir una categoría útil o sumar
-        // suficiente afinidad por marca + atributos + nombre.
-        return entry.value >= 120;
-      }).toList();
-
-      scored.sort((a, b) {
-        final byScore = b.value.compareTo(a.value);
-        if (byScore != 0) return byScore;
-
-        // A igualdad de afinidad damos prioridad a stock real.
-        if (a.key.isInstock != b.key.isInstock) {
-          return b.key.isInstock ? 1 : -1;
-        }
-
-        return a.key.name.compareTo(b.key.name);
-      });
-
-      final finalProducts =
-          scored.map((entry) => entry.key).take(12).toList();
-
-      if (!mounted) return;
-      setState(() {
-        _recomendados = finalProducts;
-        _cargandoRecomendados = false;
-      });
-    } catch (error) {
-      if (kDebugMode) {
-        debugPrint('No se pudieron cargar relacionados coherentes: $error');
-      }
-
-      if (mounted) {
-        setState(() {
-          _recomendados = <Product>[];
-          _cargandoRecomendados = false;
-        });
-      }
-    }
-  }
-
-  List<int> _preferredRelatedCategoryIds(Product product) {
-    if (product.categoryIds.isEmpty) return const <int>[];
-
-    final indexes = List<int>.generate(product.categoryIds.length, (i) => i);
-
-    indexes.sort((a, b) {
-      final aName = a < product.categoryNames.length
-          ? product.categoryNames[a]
-          : '';
-      final bName = b < product.categoryNames.length
-          ? product.categoryNames[b]
-          : '';
-
-      final aGeneric = _isGenericRelatedCategory(aName);
-      final bGeneric = _isGenericRelatedCategory(bName);
-
-      if (aGeneric != bGeneric) {
-        return aGeneric ? 1 : -1;
-      }
-
-      // Normalmente la categoría más específica tiene un nombre más
-      // descriptivo que el padre general.
-      return bName.trim().length.compareTo(aName.trim().length);
+    if (!mounted) return;
+    final revision = ++_recommendationRevision;
+    final api = ApiService();
+    final id = widget.product.id;
+    final identity = api.catalogCacheIdentity;
+    setState(() {
+      _recomendados = [];
+      _ventasDirigidas = [];
     });
-
-    final ids = <int>[];
-    for (final index in indexes) {
-      final id = product.categoryIds[index];
-      if (id <= 0 || ids.contains(id)) continue;
-
-      final name = index < product.categoryNames.length
-          ? product.categoryNames[index]
-          : '';
-
-      if (!_isGenericRelatedCategory(name) || ids.isEmpty) {
-        ids.add(id);
-      }
-
-      if (ids.length >= 2) break;
-    }
-
-    if (ids.isEmpty) {
-      for (final id in product.categoryIds) {
-        if (id > 0 && !ids.contains(id)) {
-          ids.add(id);
-        }
-        if (ids.length >= 2) break;
+    Future<List<Product>> loadSimilar() async {
+      try {
+        return await api.getProductosRelacionados(id) ?? <Product>[];
+      } catch (_) {
+        return <Product>[];
       }
     }
-
-    return ids;
-  }
-
-  int _relatedProductScore(
-    Product source,
-    Product candidate,
-    Set<int> preferredCategoryIds,
-  ) {
-    var score = 0;
-
-    final sourceMeaningfulCategories = _meaningfulRelatedCategoryIds(source);
-    final candidateCategories = candidate.categoryIds.toSet();
-    final sharedMeaningfulCategories =
-        sourceMeaningfulCategories.intersection(candidateCategories);
-
-    score += sharedMeaningfulCategories.length * 170;
-
-    if (sharedMeaningfulCategories
-        .any((categoryId) => preferredCategoryIds.contains(categoryId))) {
-      score += 70;
-    }
-
-    final sourceAllCategories = source.categoryIds.toSet();
-    final sharedAnyCategories =
-        sourceAllCategories.intersection(candidateCategories);
-
-    if (sharedMeaningfulCategories.isEmpty && sharedAnyCategories.isNotEmpty) {
-      score += 35;
-    }
-
-    final sourceBrand = _normalizeRelatedText(source.brandName ?? '');
-    final candidateBrand = _normalizeRelatedText(candidate.brandName ?? '');
-    final sameBrand = sourceBrand.isNotEmpty &&
-        candidateBrand.isNotEmpty &&
-        sourceBrand == candidateBrand;
-
-    if (sameBrand) {
-      score += 55;
-    }
-
-    final sharedAttributes = _sharedRelatedAttributes(source, candidate);
-    score += sharedAttributes * 35;
-
-    final sourceTokens = _relatedNameTokens(source.name);
-    final candidateTokens = _relatedNameTokens(candidate.name);
-    final sharedTokens = sourceTokens.intersection(candidateTokens).length;
-    score += (sharedTokens > 4 ? 4 : sharedTokens) * 18;
-
-    final contextCategory =
-        _normalizeRelatedText(widget.contextCategoryName ?? '');
-    if (contextCategory.isNotEmpty &&
-        candidate.categoryNames.any((name) {
-          final normalized = _normalizeRelatedText(name);
-          return normalized == contextCategory ||
-              normalized.contains(contextCategory) ||
-              contextCategory.contains(normalized);
-        })) {
-      score += 40;
-    }
-
-    // El precio solo desempata. Nunca decide por sí solo una recomendación.
-    final sourcePrice = _precioDouble(source);
-    final candidatePrice = _precioDouble(candidate);
-    if (sourcePrice > 0 && candidatePrice > 0) {
-      final difference =
-          (candidatePrice - sourcePrice).abs() / sourcePrice;
-
-      if (difference <= 0.20) {
-        score += 15;
-      } else if (difference <= 0.45) {
-        score += 8;
-      }
-    }
-
-    return score;
-  }
-
-  Set<int> _meaningfulRelatedCategoryIds(Product product) {
-    final result = <int>{};
-
-    for (var i = 0; i < product.categoryIds.length; i++) {
-      final id = product.categoryIds[i];
-      if (id <= 0) continue;
-
-      final name = i < product.categoryNames.length
-          ? product.categoryNames[i]
-          : '';
-
-      // Si el API no trae nombre, conservamos el ID: no descartamos una
-      // categoría real solo por falta de etiqueta.
-      if (name.trim().isEmpty || !_isGenericRelatedCategory(name)) {
-        result.add(id);
-      }
-    }
-
-    return result.isNotEmpty ? result : product.categoryIds.toSet();
-  }
-
-  bool _isGenericRelatedCategory(String value) {
-    final normalized = _normalizeRelatedText(value);
-
-    const generic = <String>{
-      '',
-      'producto',
-      'productos',
-      'catalogo',
-      'catalogo general',
-      'todos',
-      'destacados',
-      'novedades',
-      'ofertas',
-      'marcas',
-      'seguridad',
-      'sin categoria',
-      'uncategorized',
-    };
-
-    return generic.contains(normalized);
-  }
-
-  int _sharedRelatedAttributes(Product source, Product candidate) {
-    final sourceMap = _relatedAttributeMap(source);
-    final candidateMap = _relatedAttributeMap(candidate);
-
-    var matches = 0;
-
-    for (final entry in sourceMap.entries) {
-      final candidateValues = candidateMap[entry.key];
-      if (candidateValues == null || candidateValues.isEmpty) continue;
-
-      if (entry.value.intersection(candidateValues).isNotEmpty) {
-        matches++;
-      }
-
-      if (matches >= 4) break;
-    }
-
-    return matches;
-  }
-
-  Map<String, Set<String>> _relatedAttributeMap(Product product) {
-    final result = <String, Set<String>>{};
-
-    for (final attribute in product.attributes) {
-      final name = _normalizeRelatedText(attribute.name);
-      if (name.isEmpty ||
-          name.contains('marca') ||
-          name.contains('fabricante') ||
-          name.contains('brand')) {
-        continue;
-      }
-
-      final values = attribute.options
-          .map(_normalizeRelatedText)
-          .where((value) => value.isNotEmpty)
-          .toSet();
-
-      if (values.isNotEmpty) {
-        result[name] = values;
-      }
-    }
-
-    return result;
-  }
-
-  Set<String> _relatedNameTokens(String value) {
-    const stopWords = <String>{
-      'para',
-      'con',
-      'sin',
-      'del',
-      'las',
-      'los',
-      'una',
-      'uno',
-      'por',
-      'the',
-      'and',
-      'full',
-      'color',
-      'pro',
-      'camara',
-      'camera',
-      'sistema',
-      'kit',
-    };
-
-    return _normalizeRelatedText(value)
-        .split(RegExp(r'[^a-z0-9]+'))
-        .where((token) =>
-            token.length >= 3 &&
-            !stopWords.contains(token) &&
-            !RegExp(r'^\d+$').hasMatch(token))
-        .toSet();
-  }
-
-  String _normalizeRelatedText(String value) {
-    return value
-        .trim()
-        .toLowerCase()
-        .replaceAll('á', 'a')
-        .replaceAll('é', 'e')
-        .replaceAll('í', 'i')
-        .replaceAll('ó', 'o')
-        .replaceAll('ú', 'u')
-        .replaceAll('ü', 'u')
-        .replaceAll('ñ', 'n')
-        .replaceAll(RegExp(r'\s+'), ' ');
-  }
-
-  String _relatedReason(Product candidate) {
-    final sourceMeaningful = _meaningfulRelatedCategoryIds(widget.product);
-
-    for (var i = 0; i < candidate.categoryIds.length; i++) {
-      final id = candidate.categoryIds[i];
-
-      if (!sourceMeaningful.contains(id)) continue;
-
-      if (i < candidate.categoryNames.length) {
-        final name = candidate.categoryNames[i].trim();
-        if (name.isNotEmpty && !_isGenericRelatedCategory(name)) {
-          return name;
-        }
-      }
-    }
-
-    final sourceBrand = widget.product.brandName?.trim() ?? '';
-    final candidateBrand = candidate.brandName?.trim() ?? '';
-
-    if (sourceBrand.isNotEmpty &&
-        candidateBrand.isNotEmpty &&
-        _normalizeRelatedText(sourceBrand) ==
-            _normalizeRelatedText(candidateBrand)) {
-      return 'Misma marca · $candidateBrand';
-    }
-
-    return 'Selección relacionada';
+    bool isCurrent() => mounted && revision == _recommendationRevision &&
+        widget.product.id == id && api.catalogCacheIdentity == identity;
+    await Future.wait<void>([
+      loadSimilar().then((products) {
+        if (!isCurrent()) return;
+        final manualIds = _ventasDirigidas.map((p) => p.id).toSet();
+        setState(() {
+          _recomendados = <int, Product>{
+            for (final p in products)
+              if (!manualIds.contains(p.id)) p.id: p,
+          }.values.take(10).toList();
+        });
+      }),
+      api.getConfiguredUpsells(id).then((products) {
+        if (!isCurrent()) return;
+        final manual = <int, Product>{for (final p in products) p.id: p};
+        setState(() {
+          _ventasDirigidas = manual.values.take(10).toList();
+          _recomendados = _recomendados.where((p) => !manual.containsKey(p.id)).toList();
+        });
+      }),
+    ]);
   }
 
   String _limpiarHtml(String t) {
@@ -1215,6 +852,10 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
               ),
               const SizedBox(height: 12),
             ],
+            if (_ventasDirigidas.isNotEmpty) ...[
+              _buildRecommendedSection(_ventasDirigidas, 'Productos relacionados', 'Selección configurada por MundiCam'),
+              const SizedBox(height: 20),
+            ],
             // «Datos técnicos destacados» permanece eliminado.
             // Ficha larga: recuperar los recuadros de dos columnas cuando
             // WooCommerce envía una tabla. No truncar filas ni valores.
@@ -1234,8 +875,8 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
                 ),
               const SizedBox(height: 18),
             ],
-            if (!_cargandoRecomendados && _recomendados.isNotEmpty) ...[
-              _buildRecommendedSection(marca),
+            if (_recomendados.isNotEmpty) ...[
+              _buildRecommendedSection(_recomendados, 'Productos similares', 'Otras opciones del catálogo de WooCommerce'),
               const SizedBox(height: 20),
             ],
           ],
@@ -2509,7 +2150,7 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
     );
   }
 
-  Widget _buildRecommendedSection(String? marca) {
+  Widget _buildRecommendedSection(List<Product> products, String title, String subtitle) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -2525,9 +2166,9 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
               ),
             ),
             const SizedBox(width: 10),
-            const Expanded(
+            Expanded(
               child: Text(
-                'Productos similares',
+                title,
                 style: TextStyle(
                   fontWeight: FontWeight.w900,
                   fontSize: 16,
@@ -2538,10 +2179,10 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
           ],
         ),
         const SizedBox(height: 5),
-        const Padding(
-          padding: EdgeInsets.only(left: 14),
+        Padding(
+          padding: const EdgeInsets.only(left: 14),
           child: Text(
-            'Explora otras opciones del catálogo',
+            subtitle,
             style: TextStyle(
               fontSize: 11.5,
               height: 1.25,
@@ -2557,10 +2198,10 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
             scrollDirection: Axis.horizontal,
             physics: const BouncingScrollPhysics(),
             padding: const EdgeInsets.only(bottom: 2),
-            itemCount: _recomendados.length,
+            itemCount: products.length,
             separatorBuilder: (context, index) => const SizedBox(width: 12),
             itemBuilder: (context, i) {
-              final product = _recomendados[i];
+              final product = products[i];
               final price = _precioDouble(product);
 
               return SizedBox(

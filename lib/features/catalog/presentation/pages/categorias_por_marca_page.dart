@@ -6,7 +6,9 @@ import 'package:mundicam/features/catalog/data/models/category_model.dart';
 import 'package:mundicam/features/catalog/presentation/pages/productos_por_categoria.dart';
 import 'package:mundicam/features/catalog/presentation/providers/filter_provider.dart';
 import 'package:mundicam/shared/theme/app_theme.dart';
+import 'package:mundicam/shared/widgets/view_all_products_tile.dart';
 import 'package:mundicam/shared/widgets/professional_page_app_bar.dart';
+import 'package:mundicam/shared/widgets/category_count_badge.dart';
 
 class CategoriasPorMarcaPage extends ConsumerStatefulWidget {
   final int brandId;
@@ -241,6 +243,10 @@ class _CategoriasPorMarcaPageState
                         ),
                         child: Column(
                           children: [
+                            ViewAllProductsTile(
+                              title: 'Ver productos de ${category.name}',
+                              onTap: () => _openProducts(category),
+                            ),
                             for (var i = 0; i < children.length; i++) ...[
                               _buildNode(
                                 children[i],
@@ -266,6 +272,10 @@ class _CategoriasPorMarcaPageState
                         ),
                         child: Column(
                           children: [
+                            ViewAllProductsTile(
+                              title: 'Ver productos de ${category.name}',
+                              onTap: () => _openProducts(category),
+                            ),
                             for (var i = 0; i < children.length; i++) ...[
                               _buildNode(
                                 children[i],
@@ -390,7 +400,18 @@ class _BrandCategoryRow extends StatelessWidget {
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
+                if (category.count > 0) ...[
+                  CategoryCountBadge(
+                    count: category.count,
+                    padding: EdgeInsets.symmetric(
+                      horizontal: isRoot ? 10 : 8,
+                      vertical: isRoot ? 5 : 4,
+                    ),
+                    fontSize: isRoot ? 11.5 : 10.6,
+                  ),
+                  const SizedBox(width: 8),
+                ] else
+                  const SizedBox(width: 8),
                 AnimatedRotation(
                   turns: hasChildren && expanded ? 0.25 : 0,
                   duration: const Duration(milliseconds: 160),

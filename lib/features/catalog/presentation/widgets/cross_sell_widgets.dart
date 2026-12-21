@@ -1,5 +1,6 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -418,6 +419,8 @@ class CartCrossSellSection extends ConsumerStatefulWidget {
 class _CartCrossSellSectionState extends ConsumerState<CartCrossSellSection> {
   Future<List<Product>>? _future;
   String _signature = '';
+  int _loadRevision = 0;
+  String? _resultIdentity;
 
   @override
   void initState() {
@@ -436,29 +439,48 @@ class _CartCrossSellSectionState extends ConsumerState<CartCrossSellSection> {
 
   String _buildSignature(List<CartItem> items, bool disabled) {
     if (disabled) return 'disabled';
-    final ids = items.map((item) => item.product.id).where((id) => id > 0).toList()
+    final ids = items.where((item) => !item.isFreeGift).map((item) => item.product.id).where((id) => id > 0).toSet().toList()
       ..sort();
-    return ids.join(',');
+    final allIds = items.map((item) => item.product.id).where((id) => id > 0).toSet().toList()..sort();
+    return '${ApiService().catalogCacheIdentity}|${ids.join(',')}|${allIds.join(',')}';
   }
 
   void _refreshFuture() {
     _signature = _buildSignature(widget.cartItems, widget.disabled);
+    final revision = ++_loadRevision;
+    _resultIdentity = null;
     _future = widget.disabled || widget.cartItems.isEmpty
         ? Future<List<Product>>.value(const <Product>[])
-        : _loadCrossSells(widget.cartItems);
+        : _loadCrossSells(List<CartItem>.of(widget.cartItems), revision);
   }
 
-  Future<List<Product>> _loadCrossSells(List<CartItem> cartItems) async {
+  Future<List<Product>> _loadCrossSells(
+    List<CartItem> cartItems,
+    int revision,
+  ) async {
     final existingIds = cartItems.map((item) => item.product.id).toSet();
-    final sourceIds = existingIds.where((id) => id > 0).take(6).toList();
+    final sourceIds = cartItems.where((item) => !item.isFreeGift)
+        .map((item) => item.product.id).where((id) => id > 0).toSet().toList();
     if (sourceIds.isEmpty) return const <Product>[];
 
     final api = ApiService();
-    final groups = await Future.wait(
-      sourceIds.map(
-        (productId) => api.getConfiguredCartCrossSells(productId),
-      ),
-    );
+    // Espera solo a la sesión local; no introduce otra petición HTTP.
+    if (!await api.hasStoredAppSession() || !mounted || revision != _loadRevision) {
+      return const <Product>[];
+    }
+    final identity = api.catalogCacheIdentity;
+    bool isCurrent() => mounted && revision == _loadRevision &&
+        !widget.disabled && api.catalogCacheIdentity == identity &&
+        !ref.read(cartProvider.notifier).hasQuoteSource;
+    final groups = <List<Product>>[];
+    // Cada producto comprado se consulta una vez, en grupos de cuatro.
+    // Una cesta anterior no puede seguir lanzando grupos al cambiar sus líneas.
+    for (var start = 0; start < sourceIds.length; start += 4) {
+      if (!isCurrent()) return const <Product>[];
+      groups.addAll(await Future.wait(sourceIds.skip(start).take(4)
+          .map(api.getConfiguredCartCrossSells)));
+    }
+    if (!isCurrent()) return const <Product>[];
 
     final unique = <int, Product>{};
     // Round-robin across cart lines: avoid filling the carousel with only
@@ -474,6 +496,11 @@ class _CartCrossSellSectionState extends ConsumerState<CartCrossSellSection> {
       }
     }
 
+    _resultIdentity = identity;
+    if (kDebugMode) {
+      debugPrint('MUNDICAM_CART_COMPLEMENTS sources=${sourceIds.length} '
+          'visible=${unique.length}');
+    }
     return unique.values.toList();
   }
 
@@ -487,12 +514,16 @@ class _CartCrossSellSectionState extends ConsumerState<CartCrossSellSection> {
       future: _future,
       builder: (context, snapshot) {
         final products = snapshot.data ?? const <Product>[];
-        if (snapshot.connectionState == ConnectionState.waiting || products.isEmpty) {
+        final revision = _loadRevision;
+        final identity = _resultIdentity;
+        if (snapshot.connectionState != ConnectionState.done || products.isEmpty ||
+            identity == null || identity != ApiService().catalogCacheIdentity ||
+            ref.read(cartProvider.notifier).hasQuoteSource) {
           return const SizedBox.shrink();
         }
 
         return Container(
-          margin: const EdgeInsets.only(top: 2, bottom: 8),
+          margin: const EdgeInsets.fromLTRB(16, 10, 16, 20),
           padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
           decoration: BoxDecoration(
             color: Colors.white,
@@ -551,7 +582,12 @@ class _CartCrossSellSectionState extends ConsumerState<CartCrossSellSection> {
                     return _CartCrossSellCard(
                       product: product,
                       onAdd: () {
-                        ref.read(cartProvider.notifier).addProduct(product, 1);
+                        final notifier = ref.read(cartProvider.notifier);
+                        if (revision != _loadRevision ||
+                            identity != ApiService().catalogCacheIdentity ||
+                            notifier.hasQuoteSource || !product.canAddToCart ||
+                            ref.read(cartProvider).any((item) => item.product.id == product.id)) return;
+                        notifier.addProduct(product, 1);
                         HapticFeedback.mediumImpact();
                       },
                     );

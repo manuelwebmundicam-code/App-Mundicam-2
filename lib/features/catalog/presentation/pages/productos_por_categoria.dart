@@ -28,6 +28,8 @@ import 'package:mundicam/features/catalog/presentation/providers/products_pagina
 import 'package:mundicam/features/catalog/presentation/widgets/filtro_selector.dart';
 import 'package:mundicam/features/catalog/presentation/widgets/product_short_description_bullets.dart';
 import 'package:mundicam/shared/theme/app_theme.dart';
+import 'package:mundicam/shared/widgets/view_all_products_tile.dart';
+import 'package:mundicam/shared/widgets/category_count_badge.dart';
 
 final _canViewStockDetailsProvider = FutureProvider<bool>((ref) async {
   try {
@@ -202,6 +204,7 @@ class _ProductosPorCategoriaScreenState
   late Future<List<CategoryModel>> _subcategoriesFuture;
   bool _subcategoriesRequested = false;
   bool _subcategoriesExpanded = false;
+  bool _selectingCategory = false;
   // Durante la primera entrada cargamos productos antes de pedir filtros a PHP.
   bool _categoryFiltersEnabled = false;
   late int _activeCatalogCategoryId;
@@ -523,6 +526,7 @@ class _ProductosPorCategoriaScreenState
   }
 
   void _onFiltersChanged(MundiFilters next) {
+    if (_selectingCategory) return;
     _searchDebounce?.cancel();
 
     final nextSearch = next.search.trim();
@@ -2111,36 +2115,26 @@ class _ProductosPorCategoriaScreenState
     _searchDebounce?.cancel();
     FocusScope.of(context).unfocus();
 
-    // v1.9.59: seleccionar una categoría hoja NO abre otra pantalla.
-    // Cambia el contexto de productos/filtros y cierra el desplegable para que
-    // el usuario vea inmediatamente el resultado. El botón Subcategorías sigue
-    // disponible arriba y puede reabrirse sin volver atrás.
+    // Una sola selección, conservando el contexto comercial de marca.
     _searchController.clear();
-
-    setState(() {
-      _activeCatalogCategoryId = category.id;
-      _activeCatalogCategoryName = category.name;
-      _subcategoriesExpanded = false;
-      _categoryFiltersEnabled = false;
-    });
-
-    // Los filtros de una categoría anterior no deben contaminar la nueva rama.
-    // El drawer se reconstruye usando el ID activo y recarga sus filtros reales.
-    ref.read(productFilterProvider.notifier).reset();
-    _restoreBrandContext();
-    if (!mundicamQaNoDefaultSort) {
-            ref.read(productFilterProvider.notifier).setOrderBy('price_asc');
-          }
-
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
+    final nextFilters = MundiFilters(
+      brand: _isBrandContext ? _brandContextName : '',
+      brandId: _brandContextId,
+      orderBy: mundicamQaNoDefaultSort ? '' : 'price_asc',
+    );
+    _selectingCategory = true;
+    try {
+      setState(() {
+        _activeCatalogCategoryId = category.id;
+        _activeCatalogCategoryName = category.name;
+        _subcategoriesExpanded = false;
+        _categoryFiltersEnabled = _qaParallelFilters;
+      });
+      ref.read(productFilterProvider.notifier).replaceForCategory(nextFilters);
       _reloadCurrentCategory(scrollTop: true);
-      if (_qaParallelFilters && !_categoryFiltersEnabled) {
-        setState(() => _categoryFiltersEnabled = true);
-        debugPrint('MUNDICAM_PARALLEL_FILTERS_STARTED '
-            'category=$_activeCatalogCategoryId');
-      }
-    });
+    } finally {
+      _selectingCategory = false;
+    }
   }
 
   Future<void> _openSort() async {
@@ -2955,7 +2949,7 @@ class _CatalogSubcategoryRowState extends State<_CatalogSubcategoryRow> {
     if (_loadingChildren) return;
 
     // v1.9.54 UX CATÁLOGO TIPO WEB:
-    // - Una categoría intermedia (p.ej. Cámaras HD) NUNCA abre productos.
+    // - Una categoría intermedia despliega sus hijos y permite ver todos.
     //   Primero despliega debajo sus hijos reales de WooCommerce.
     // - Solo una categoría hoja abre el listado de productos.
     // - Si el backend antiguo no informa has_children, consultamos una vez antes
@@ -3099,6 +3093,17 @@ class _CatalogSubcategoryRowState extends State<_CatalogSubcategoryRow> {
                         ),
                       ),
                     ),
+                    if (category.count > 0) ...[
+                      CategoryCountBadge(
+                        count: category.count,
+                        padding: EdgeInsets.symmetric(
+                          horizontal: nested ? 8 : 9,
+                          vertical: nested ? 4 : 5,
+                        ),
+                        fontSize: nested ? 10.5 : 10.9,
+                      ),
+                      const SizedBox(width: 8),
+                    ],
                     SizedBox(
                       width: 24,
                       height: 24,
@@ -3150,8 +3155,12 @@ class _CatalogSubcategoryRowState extends State<_CatalogSubcategoryRow> {
                 border: Border.all(color: const Color(0xFFE6EAF0)),
               ),
               child: Column(
-                children: _children
-                    .map(
+                children: [
+                  ViewAllProductsTile(
+                    title: 'Ver productos de ${widget.category.name}',
+                    onTap: () => widget.onLeafTap(widget.category),
+                  ),
+                  ..._children.map(
                       (child) => _CatalogSubcategoryRow(
                         category: child,
                         onLeafTap: widget.onLeafTap,
@@ -3162,6 +3171,7 @@ class _CatalogSubcategoryRowState extends State<_CatalogSubcategoryRow> {
                       ),
                     )
                     .toList(),
+                ],
               ),
             ),
           ),

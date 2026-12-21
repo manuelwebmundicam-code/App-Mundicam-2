@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:mundicam/features/catalog/presentation/widgets/cross_sell_widgets.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:cached_network_image/cached_network_image.dart';
@@ -226,6 +227,13 @@ class _CartPageState extends ConsumerState<CartPage> {
                     ),
                   ),
                 ),
+                if (!ref.read(cartProvider.notifier).hasQuoteSource)
+                  SliverToBoxAdapter(
+                    child: CartCrossSellSection(
+                      key: ValueKey(ApiService().catalogCacheIdentity),
+                      cartItems: cartItems,
+                    ),
+                  ),
               ],
             ),
           ),

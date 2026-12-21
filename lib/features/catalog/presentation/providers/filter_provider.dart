@@ -226,6 +226,10 @@ class FilterNotifier extends StateNotifier<MundiFilters> {
 
   // Una sola transición al pasar a otra rama principal del catálogo.
   // Evita reset() + setOrderBy() (dos notificaciones y recargas extra).
+  void replaceForCategory(MundiFilters filters) {
+    if (state != filters) state = filters;
+  }
+
   void resetForCatalogCategory() {
     state = MundiFilters(orderBy: mundicamQaNoDefaultSort ? '' : 'price_asc');
   }

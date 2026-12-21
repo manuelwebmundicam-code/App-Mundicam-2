@@ -13,6 +13,7 @@ import 'package:mundicam/features/catalog/presentation/pages/busqueda_resultados
 import 'package:mundicam/features/catalog/presentation/pages/producto_detalles_page.dart';
 import 'package:mundicam/features/catalog/presentation/pages/productos_por_categoria.dart';
 import 'package:mundicam/shared/theme/app_theme.dart';
+import 'package:mundicam/shared/widgets/view_all_products_tile.dart';
 
 class SearchBarWidget extends StatefulWidget {
   final VoidCallback? onGoCart;
@@ -1173,46 +1174,11 @@ class _HomeSearchSuggestionsPanel extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 if (!isSkuQuery)
-                  InkWell(
-                    onTap: onSearchAll,
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
-                      child: Row(
-                        children: [
-                          Container(
-                            width: 34,
-                            height: 34,
-                            decoration: BoxDecoration(
-                              color: AppColors.primary.withOpacity(0.08),
-                              borderRadius: BorderRadius.circular(11),
-                            ),
-                            child: const Icon(
-                              Icons.search_rounded,
-                              color: AppColors.primary,
-                              size: 19,
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              'Ver todos los productos de “$query”',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontFamily: 'Oswald',
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w900,
-                                color: Color(0xFF111827),
-                              ),
-                            ),
-                          ),
-                          const Icon(
-                            Icons.keyboard_return_rounded,
-                            size: 17,
-                            color: Color(0xFF9CA3AF),
-                          ),
-                        ],
-                      ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 10, 14, 1),
+                    child: ViewAllProductsTile(
+                      title: 'Ver todos los productos de “$query”',
+                      onTap: onSearchAll,
                     ),
                   ),
                 if (loading)

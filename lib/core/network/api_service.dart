@@ -3663,7 +3663,7 @@ class ApiService {
     if (id <= 0) return <Product>[];
     final watch = Stopwatch()..start();
     try {
-      final response = await _sharedProductRead('/products/$id/related', queryParameters: const {'limit': 12});
+      final response = await _sharedProductRead('/products/$id/related', queryParameters: const {'limit': 10});
       final data = _responseMap(response.data);
       if (data['success'] != true || data['related_source'] != 'woocommerce' || data['products'] is! List) {
         throw StateError('Respuesta de relacionados inválida');
@@ -3671,7 +3671,7 @@ class ApiService {
       final products = (data['products'] as List)
           .map((item) => Product.fromJson(_asMap(item)))
           .where((item) => item.id > 0 && item.id != id)
-          .take(12).toList();
+          .take(10).toList();
       watch.stop();
       _reportCatalogTiming('related_api', watch);
       return products;
@@ -4315,15 +4315,55 @@ class ApiService {
       final root = _responseMap(response.data);
       if (root['success'] != true || root['source'] != 'woocommerce_cross_sell_ids' ||
           root['product_id'] != productId || root['products'] is! List) {
+        if (kDebugMode) debugPrint('MUNDICAM_CART_COMPLEMENTS_INVALID product=$productId');
+        return const <Product>[];
+      }
+      final rawProducts = root['products'] as List;
+      final products = <int, Product>{};
+      for (final raw in rawProducts.whereType<Map>()) {
+        try {
+          final product = Product.fromJson(Map<String, dynamic>.from(raw));
+          if (product.id > 0 && product.id != productId && product.canAddToCart) {
+            products.putIfAbsent(product.id, () => product);
+          }
+        } catch (_) {
+          // Un payload inválido no elimina los otros complementos válidos.
+        }
+      }
+      final result = products.values.take(6).toList();
+      if (kDebugMode) {
+        debugPrint('MUNDICAM_CART_COMPLEMENTS product=$productId '
+            'received=${rawProducts.length} purchasable=${result.length}');
+      }
+      return result;
+    } on DioException catch (error) {
+      if (kDebugMode) {
+        debugPrint('MUNDICAM_CART_COMPLEMENTS_UNAVAILABLE product=$productId '
+            'http=${error.response?.statusCode ?? 0}');
+      }
+      return const <Product>[];
+    } catch (_) {
+      if (kDebugMode) debugPrint('MUNDICAM_CART_COMPLEMENTS_UNAVAILABLE product=$productId');
+      return const <Product>[];
+    }
+  }
+
+  Future<List<Product>> getConfiguredUpsells(int productId) async {
+    if (productId <= 0) return const <Product>[];
+    try {
+      final response = await _sharedProductRead('/products/$productId/upsells');
+      final root = _responseMap(response.data);
+      if (root['success'] != true || root['source'] != 'woocommerce_upsell_ids' ||
+          root['product_id'] != productId || root['products'] is! List) {
         return const <Product>[];
       }
       return (root['products'] as List)
           .whereType<Map>()
           .map((raw) => Product.fromJson(Map<String, dynamic>.from(raw)))
-          .where((product) => product.id > 0 && product.id != productId && product.canAddToCart)
-          .toList();
+          .where((product) => product.id > 0 && product.id != productId)
+          .take(10).toList();
     } catch (error) {
-      if (kDebugMode) debugPrint('Complementos configurados no disponibles');
+      if (kDebugMode) debugPrint('Ventas dirigidas no disponibles');
       return const <Product>[];
     }
   }
