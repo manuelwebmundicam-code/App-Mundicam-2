@@ -3093,11 +3093,7 @@ class _CatalogSubcategoryRowState extends State<_CatalogSubcategoryRow> {
                         ),
                       ),
                     ),
-                    // Cable (WP category 301): show a real zero rather than an empty
-                    // counter when WooCommerce reports no assigned products.
-                    // All other categories and counts remain unchanged.
-                    if (category.count > 0 ||
-                        (category.parent == 301 && category.count == 0)) ...[
+                    if (category.count > 0) ...[
                       CategoryCountBadge(
                         count: category.count,
                         padding: EdgeInsets.symmetric(
